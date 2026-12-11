@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+import sys, re, os
+args = sys.argv[1:]
+open(os.path.join(os.environ.get('MOCK_LOG_DIR','/tmp'),'mock-agy-args.log'),'a').write(repr([a[:40] for a in args])+'\n')
+if os.environ.get('MOCK_AGY_SILENT'): sys.exit(0)
+prompt = args[args.index('-p')+1]
+if 'auditing the setup' in prompt:
+    print('## Findings\n### F1 [SHOULD-FIX] vague done\n## Verdict\nMUST_FIX: 0\nVERDICT: PASS'); sys.exit(0)
+r = int(re.search(r'review round (\d+)', prompt).group(1))
+if r == 1 and not os.environ.get('MOCK_ALWAYS_REVISE'):
+    print('## Findings\n### F1 [MUST-FIX] number unsourced\n## Verdict\nMUST_FIX: 1\nVERDICT: REVISE')
+elif os.environ.get('MOCK_ALWAYS_REVISE'):
+    print('## Findings\n### F1 [MUST-FIX] still wrong\n## Verdict\n**MUST_FIX:** 1\n**VERDICT:** REVISE')
+else:
+    print('## Findings\nNone.\n## Verdict\nMUST_FIX: 0\nVERDICT: PASS')

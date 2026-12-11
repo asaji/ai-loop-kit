@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# newloop — create a loop project from the ai-loop-kit template.
+#   newloop <name> [--from <folder>] [--no-github]
+# --from copies an existing folder's files into sources/ (the original
+# folder is not changed). Then: cd into the project, run `claude`, /intake.
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR=$(cd -P "$(dirname "$SOURCE")" && pwd)
+  SOURCE=$(readlink "$SOURCE")
+  case $SOURCE in /*) ;; *) SOURCE="$DIR/$SOURCE" ;; esac
+done
+KIT_HOME=$(cd -P "$(dirname "$SOURCE")/.." && pwd)
+P=""
+# shellcheck source=../lib/common.sh
+. "$KIT_HOME/lib/common.sh"
+kit_load_config
+
+name=""
+from=""
+github=$GITHUB_AUTO_CREATE
+while [ $# -gt 0 ]; do
+  case $1 in
+    --from) from=${2:-}; shift 2 ;;
+    --no-github) github=0; shift ;;
+    -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*) die "unknown option $1" ;;
+    *) name=$1; shift ;;
+  esac
+done
+
+[ -n "$name" ] || die "usage: newloop <name> [--from <folder>] [--no-github]"
+slug=$(slugify "$name")
+[ -n "$slug" ] || die "name needs at least one letter or digit"
+[ "$slug" = "$name" ] || echo "Using the name '$slug'."
+dest="$PROJECTS_DIR/$slug"
+[ ! -e "$dest" ] || die "$dest already exists"
+if [ -n "$from" ]; then
+  [ -d "$from" ] || die "--from folder not found: $from"
+  from=$(cd "$from" && pwd -P)
+fi
+
+case $dest in
+  *"Mobile Documents"*|*CloudStorage*|*"Google Drive"*|*Dropbox*)
+    echo "Note: $PROJECTS_DIR is inside a cloud-synced folder. Git and file sync"
+    echo "can conflict (duplicate 'file 2.md' copies, missing files). A plain local"
+    echo "folder is safer; change PROJECTS_DIR in $KIT_HOME/config/kit.env."
+    ;;
+esac
+
+mkdir -p "$PROJECTS_DIR"
+cp -R "$KIT_HOME/template" "$dest"
+mkdir -p "$dest/.loop/parked" "$dest/sources" "$dest/reports" "$dest/reviews" "$dest/outputs"
+printf 'draft\n' >"$dest/.loop/status"
+: >"$dest/.loop/history.tsv"
+: >"$dest/.loop/notified"
+: >"$dest/.loop/parked/.gitkeep"
+
+created=$(date +%F)
+for f in "$dest"/*.md; do
+  NAME="$slug" CREATED="$created" perl -pi -e 's/\{\{PROJECT_NAME\}\}/$ENV{NAME}/g; s/\{\{CREATED\}\}/$ENV{CREATED}/g' "$f"
+done
+
+if [ -n "$from" ]; then
+  echo "Copying $from into sources/ (originals untouched)..."
+  (cd "$from" && tar -cf - --exclude '.git' --exclude '.DS_Store' --exclude 'node_modules' \
+    --exclude '.venv' --exclude 'venv' --exclude '__pycache__' .) | (cd "$dest/sources" && tar -xf -)
+  rm -f "$dest/sources/.gitkeep"
+  echo "Copied $(find "$dest/sources" -type f | wc -l | tr -d ' ') files."
+fi
+
+cd "$dest"
+git init -q -b main 2>/dev/null || { git init -q && git checkout -q -b main; }
+git add -A
+git commit -q -m "Create $slug from ai-loop-kit"
+
+if [ "$github" = 1 ]; then
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    repo=$slug
+    [ -z "$GITHUB_OWNER" ] || repo="$GITHUB_OWNER/$slug"
+    if gh repo create "$repo" --private --source . --push >/dev/null; then
+      echo "Created private GitHub repo: $repo"
+    else
+      echo "GitHub repo creation failed; the project still works locally."
+    fi
+  else
+    echo "GitHub CLI isn't signed in (gh auth login); skipping the GitHub repo."
+  fi
+fi
+
+cat <<EOF
+
+Created $dest
+
+Next:
+  cd "$dest"
+  claude
+  /intake
+EOF

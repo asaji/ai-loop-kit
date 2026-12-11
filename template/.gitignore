@@ -1,0 +1,14 @@
+.DS_Store
+# loop runtime files (local to the machine running the loop)
+.loop/lock/
+.loop/tmp/
+.loop/*.log
+.loop/urgent.txt
+.loop/digest.txt
+.loop/last-digest
+.loop/failures
+.loop/pull-failed
+# packaged deliverables are rebuilt from the text files and go to Drive
+outputs/*
+!outputs/.gitkeep
+!outputs/*.md

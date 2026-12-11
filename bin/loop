@@ -1,0 +1,907 @@
+#!/usr/bin/env bash
+# loop — run and manage ai-loop-kit projects.
+# Claude Code writes, Gemini (via Antigravity CLI) audits, you decide.
+# Run `loop help` for commands.
+set -euo pipefail
+
+# Resolve the kit folder even when called through a symlink in ~/.local/bin.
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR=$(cd -P "$(dirname "$SOURCE")" && pwd)
+  SOURCE=$(readlink "$SOURCE")
+  case $SOURCE in /*) ;; *) SOURCE="$DIR/$SOURCE" ;; esac
+done
+KIT_HOME=$(cd -P "$(dirname "$SOURCE")/.." && pwd)
+export KIT_HOME
+
+# shellcheck source=../lib/common.sh
+. "$KIT_HOME/lib/common.sh"
+kit_load_config
+
+P=""
+PNAME=""
+
+usage() {
+  cat <<'EOF'
+loop — Claude + Gemini cross-check loop
+
+Everyday
+  loop list                      All projects and their status
+  loop status   [project]        Where a project stands
+  loop start    <project>        Run it unattended (launchd, every TICK_MINUTES)
+  loop stop     <project>        Stop unattended runs (status: paused)
+  loop once     [project]        Run one full item now, in this terminal
+  loop digest   [project]        Send the phone digest now
+  loop signoff  <project>        Accept the result: copy finished products to Drive
+  loop reopen   <project>        Wake a signed-off/dormant project to add questions
+
+Setup and supervised steps (used by /intake and /crosscheck)
+  loop approve       [project]   Mark the brief approved (after /intake)
+  loop review-intake [project]   Gemini audits BRIEF/ASSUMPTIONS/AGENDA
+  loop review        [project]   Gemini reviews the current item's report
+  loop set-current   [project] <ITEM> <REPORT>
+  loop finish-item   [project] <pass|maxrounds>
+  loop commit        [project] <message>
+  loop notify-test               Send a test notification to your phone
+  loop tick     <project>        One scheduled run (what launchd calls)
+
+[project] is a folder path or a name under PROJECTS_DIR; default is the
+current folder.
+EOF
+}
+
+# ------------------------------------------------------------- project ---
+
+resolve_project() {
+  local a="${1:-.}"
+  if [ -f "$a/project.env" ]; then
+    P=$(cd "$a" && pwd -P)
+  elif [ -f "$PROJECTS_DIR/$a/project.env" ]; then
+    P=$(cd "$PROJECTS_DIR/$a" && pwd -P)
+  else
+    die "not a loop project: '$a' (need a folder with project.env, or a name under $PROJECTS_DIR)"
+  fi
+  PNAME=$(basename "$P")
+  mkdir -p "$P/.loop/tmp" "$P/.loop/parked"
+  MAX_ROUNDS=$(int_setting MAX_ROUNDS 3)
+  MAX_ITEMS_PER_DAY=$(int_setting MAX_ITEMS_PER_DAY 6)
+  MAX_DEPTH=$(int_setting MAX_DEPTH 2)
+  SUMMARY_EVERY=$(int_setting SUMMARY_EVERY 3)
+  TICK_MINUTES=$(int_setting TICK_MINUTES 30)
+  [ "$MAX_ROUNDS" -ge 1 ] || MAX_ROUNDS=1
+  [ "$SUMMARY_EVERY" -ge 1 ] || SUMMARY_EVERY=1
+  [ "$TICK_MINUTES" -ge 5 ] || TICK_MINUTES=5
+  AUTONOMY=$(kv_get "$P/project.env" AUTONOMY scoped)
+  case $AUTONOMY in propose|scoped|open) ;; *) AUTONOMY=scoped ;; esac
+}
+
+get_status() { head -n 1 "$P/.loop/status" 2>/dev/null | tr -d '[:space:]' || true; }
+set_status() { printf '%s\n' "$1" >"$P/.loop/status"; log "Status -> $1"; }
+
+cur_get() { # KEY
+  [ -f "$P/.loop/current" ] || return 0
+  grep -E "^$1=" "$P/.loop/current" | tail -n 1 | cut -d= -f2- || true
+}
+
+cur_write() { # ITEM REPORT ROUND [LAST-VERDICT]
+  printf 'ITEM=%s\nREPORT=%s\nROUND=%s\nVERDICT=%s\n' "$1" "$2" "$3" "${4:-}" >"$P/.loop/current"
+}
+
+valid_item() { printf '%s' "$1" | grep -Eq '^A-[0-9]{1,4}$'; }
+valid_report() { printf '%s' "$1" | grep -Eq '^reports/[a-z0-9][a-z0-9._-]*\.md$'; }
+
+history_add() { # event item detail
+  printf '%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M')" "$1" "$2" "$3" >>"$P/.loop/history.tsv"
+}
+
+closed_today() {
+  [ -f "$P/.loop/history.tsv" ] || { echo 0; return; }
+  awk -F'\t' -v d="$(today)" 'index($1, d) == 1 && $2 == "closed"' "$P/.loop/history.tsv" | wc -l | tr -d ' '
+}
+
+closed_total() {
+  [ -f "$P/.loop/history.tsv" ] || { echo 0; return; }
+  awk -F'\t' '$2 == "closed"' "$P/.loop/history.tsv" | wc -l | tr -d ' '
+}
+
+# ----------------------------------------------------------------- git ---
+
+has_remote() { git -C "$P" remote get-url origin >/dev/null 2>&1; }
+
+git_commit() {
+  (cd "$P" && git add -A && { git diff --cached --quiet || git commit -q -m "$1"; })
+}
+
+git_pull() {
+  has_remote || return 0
+  if ! (cd "$P" && git pull -q --rebase --autostash); then
+    (cd "$P" && git rebase --abort >/dev/null 2>&1) || true
+    return 1
+  fi
+}
+
+git_push() {
+  has_remote || return 0
+  (cd "$P" && git push -q) || log "git push failed (will retry next run)"
+}
+
+# ---------------------------------------------------------------- lock ---
+
+acquire_lock() {
+  local l="$P/.loop/lock" pid
+  if mkdir "$l" 2>/dev/null; then echo $$ >"$l/pid"; return 0; fi
+  pid=$(cat "$l/pid" 2>/dev/null || true)
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    log "Another run is already in progress (pid $pid)."
+    return 1
+  fi
+  log "Clearing a stale lock."
+  rm -rf "$l"
+  mkdir "$l" && echo $$ >"$l/pid"
+}
+
+release_lock() { [ -n "${P:-}" ] && rm -rf "$P/.loop/lock"; }
+
+# ------------------------------------------------------------- prompts ---
+
+# Concatenate prompt files and fill {{NAME}} from exported P_NAME variables.
+render() {
+  local f
+  for f in "$@"; do
+    cat "$KIT_HOME/prompts/$f.md"
+    printf '\n\n'
+  done | perl -pe 's/\{\{(\w+)\}\}/defined $ENV{"P_$1"} ? $ENV{"P_$1"} : $&/ge'
+}
+
+export_common_vars() {
+  export P_TODAY P_PROJECT P_MAX_ROUNDS P_MAX_DEPTH P_AUTONOMY P_REVIEW_MODEL P_AUTHOR_LABEL
+  P_TODAY=$(today)
+  P_PROJECT=$PNAME
+  P_MAX_ROUNDS=$MAX_ROUNDS
+  P_MAX_DEPTH=$MAX_DEPTH
+  P_AUTONOMY=$AUTONOMY
+  P_REVIEW_MODEL=$REVIEW_MODEL
+  P_AUTHOR_LABEL=$AUTHOR_LABEL
+}
+
+embed() { # relative-path [max-bytes]
+  local f=$1 max=${2:-150000}
+  [ -f "$P/$f" ] || return 0
+  printf '\n===== FILE: %s =====\n' "$f"
+  head -c "$max" "$P/$f"
+  printf '\n===== END FILE: %s =====\n' "$f"
+}
+
+# -------------------------------------------------------------- agents ---
+
+# Claude Code, headless. The instructions arrive on stdin; edits are
+# auto-accepted inside the project folder; only the listed tools are
+# allowed (no shell), so Claude can read, write, edit and search the web.
+run_claude() { # step-name prompt-part...
+  local step=$1
+  shift
+  local out="$P/.loop/tmp/claude-$step.out" err="$P/.loop/tmp/claude-$step.err"
+  local args
+  args=(-p "Follow the instructions provided on stdin. Work only inside the current folder."
+        --permission-mode acceptEdits
+        --allowedTools "$CLAUDE_ALLOWED_TOOLS"
+        --max-turns "$AUTHOR_MAX_TURNS"
+        --output-format text)
+  if [ -n "$AUTHOR_MODEL" ]; then args+=(--model "$AUTHOR_MODEL"); fi
+  export_common_vars
+  log "Claude: $step"
+  if ! (cd "$P" && render "$@" | with_timeout "$AUTHOR_TIMEOUT_SEC" "$CLAUDE_BIN" "${args[@]}" >"$out" 2>"$err"); then
+    log "Claude step '$step' failed or timed out (see .loop/tmp/claude-$step.err)."
+    return 1
+  fi
+}
+
+# Gemini via Antigravity CLI, headless. The reviewer gets everything it
+# needs inside the prompt and is told not to touch files; any file it
+# changes anyway is set aside in a git stash.
+run_reviewer() { # prompt-file output-file
+  local promptfile=$1 outfile=$2
+  local raw="$P/.loop/tmp/review.raw" err="$P/.loop/tmp/review.err" prompt margs
+  : >"$raw"
+  : >"$err"
+  log "Reviewer ($REVIEW_MODEL): starting"
+  if [ -n "$REVIEW_CMD" ]; then
+    (cd "$P" && with_timeout "$REVIEW_TIMEOUT_SEC" bash -c "$REVIEW_CMD" <"$promptfile" >"$raw" 2>"$err") || true
+  else
+    prompt=$(cat "$promptfile")
+    margs=()
+    if [ -n "$REVIEW_MODEL_ARGS" ]; then read -r -a margs <<<"$REVIEW_MODEL_ARGS"; fi
+    (cd "$P" && with_timeout "$REVIEW_TIMEOUT_SEC" "$AGY_BIN" -p "$prompt" ${margs[@]+"${margs[@]}"} \
+       >"$raw" 2>"$err" </dev/null) || true
+    if ! has_text "$raw"; then
+      # Known agy issue: print mode can emit nothing when stdout is not a
+      # terminal. Retry once inside a pseudo-terminal.
+      log "Reviewer printed nothing; retrying inside a pseudo-terminal."
+      if is_macos; then
+        (cd "$P" && with_timeout "$REVIEW_TIMEOUT_SEC" script -q /dev/null "$AGY_BIN" -p "$prompt" \
+           ${margs[@]+"${margs[@]}"} >"$raw.tty" 2>>"$err" </dev/null) || true
+      else
+        (cd "$P" && with_timeout "$REVIEW_TIMEOUT_SEC" script -qec \
+           "$(printf '%q ' "$AGY_BIN" -p "$prompt" ${margs[@]+"${margs[@]}"})" /dev/null \
+           >"$raw.tty" 2>>"$err" </dev/null) || true
+      fi
+      strip_ansi <"$raw.tty" >"$raw" 2>/dev/null || true
+    fi
+  fi
+  if ! has_text "$raw"; then
+    log "Reviewer returned nothing (see .loop/tmp/review.err)."
+    return 1
+  fi
+  if [ -n "$(cd "$P" && git status --porcelain)" ]; then
+    log "Reviewer changed files it should only read; setting them aside with git stash."
+    (cd "$P" && git stash push -q -u -m "reviewer edits $(date '+%F %T')") || true
+  fi
+  {
+    printf '<!-- Reviewer: %s via %s | %s -->\n\n' "$REVIEW_MODEL" \
+      "$( [ -n "$REVIEW_CMD" ] && echo 'REVIEW_CMD' || echo 'Antigravity CLI')" "$(date '+%Y-%m-%d %H:%M')"
+    cat "$raw"
+  } >"$outfile"
+  log "Reviewer: done"
+}
+
+review_verdict() {
+  perl -ne 'if (/^\W*VERDICT\W*:?\W*(PASS|REVISE)\b/i) { $v = uc $1 } END { print defined $v ? $v : "" }' "$1"
+}
+
+review_mustfix() {
+  perl -ne 'if (/^\W*MUST[_ -]?FIX\W*:?\W*(\d+)/i) { $v = $1 } END { print defined $v ? $v : "" }' "$1"
+}
+
+# ----------------------------------------------------------- decisions ---
+
+# Prints "D-007<TAB>BLOCKING<TAB>title" for each decision in "## Open".
+open_decisions() {
+  [ -f "$P/DECISIONS.md" ] || return 0
+  perl -ne '
+    if (/^##\s+(.*)/ && !/^###/) { $open = ($1 =~ /^open/i) ? 1 : 0; next }
+    if ($open && /^###\s+(D-\d+)\s*\[([A-Z-]+)\]\s*(.*)$/) { print "$1\t$2\t$3\n" }
+  ' "$P/DECISIONS.md"
+}
+
+decision_answered() { # D-id
+  [ -f "$P/DECISIONS.md" ] || return 1
+  perl -e '
+    my $id = shift; my ($in, $ok) = (0, 0);
+    while (<>) {
+      if (/^###\s+\Q$id\E\b/) { $in = 1; next }
+      if ($in && /^#{2,3}\s/) { $in = 0 }
+      if ($in && /^\s*-\s*\**Answer\**:\**\s*(\S.*)$/) { $ok = 1 }
+    }
+    exit($ok ? 0 : 1);
+  ' "$1" "$P/DECISIONS.md"
+}
+
+queue_urgent() { printf '%s\n' "$1" >>"$P/.loop/urgent.txt"; }
+queue_digest() { printf '%s\n' "$1" >>"$P/.loop/digest.txt"; }
+
+notify_new_decisions() {
+  local id tag title line
+  touch "$P/.loop/notified"
+  open_decisions | while IFS="$(printf '\t')" read -r id tag title; do
+    [ -n "$id" ] || continue
+    if grep -qx "$id" "$P/.loop/notified"; then continue; fi
+    printf '%s\n' "$id" >>"$P/.loop/notified"
+    if [ "$NTFY_DETAIL" = counts ]; then line="$id (new question)"; else line="$id: $title"; fi
+    if [ "$tag" = BLOCKING ]; then queue_urgent "$line"; else queue_digest "$line"; fi
+  done
+}
+
+decisions_url() {
+  local u
+  u=$(repo_web_url) || return 0
+  printf '%s/blob/%s/DECISIONS.md' "$u" "$(git -C "$P" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
+}
+
+flush_notifications() { # [force-digest]
+  local force=${1:-} hour stamp blocking canwait ndone msg
+  if has_text "$P/.loop/urgent.txt" && ! in_quiet_hours; then
+    notify "$PNAME: needs you" high "warning" "$(cat "$P/.loop/urgent.txt")" "$(decisions_url)"
+    : >"$P/.loop/urgent.txt"
+  fi
+  hour=$((10#$(date +%H)))
+  stamp="$(today)-$hour"
+  if [ -z "$force" ]; then
+    case " $DIGEST_HOURS " in *" $hour "*) ;; *) return 0 ;; esac
+    [ "$(cat "$P/.loop/last-digest" 2>/dev/null || true)" = "$stamp" ] && return 0
+  fi
+  blocking=$(open_decisions | awk -F'\t' '$2 == "BLOCKING"' | wc -l | tr -d ' ')
+  canwait=$(open_decisions | awk -F'\t' '$2 != "BLOCKING"' | wc -l | tr -d ' ')
+  ndone=$(closed_today)
+  if [ -z "$force" ] && ! has_text "$P/.loop/digest.txt" && [ "$ndone" -eq 0 ] && [ "$blocking" -eq 0 ]; then
+    printf '%s\n' "$stamp" >"$P/.loop/last-digest"
+    return 0
+  fi
+  msg="Status: $(get_status) | done today: $ndone | open questions: $((blocking + canwait)) ($blocking blocking)"
+  if has_text "$P/.loop/digest.txt"; then
+    msg="$msg
+New:
+$(cat "$P/.loop/digest.txt")"
+  fi
+  notify "$PNAME: digest" default "memo" "$msg" "$(decisions_url)"
+  : >"$P/.loop/digest.txt"
+  printf '%s\n' "$stamp" >"$P/.loop/last-digest"
+}
+
+# ------------------------------------------------------------ failures ---
+
+record_failure() { # step
+  local n
+  n=$(cat "$P/.loop/failures" 2>/dev/null || echo 0)
+  case $n in ''|*[!0-9]*) n=0 ;; esac
+  n=$((n + 1))
+  printf '%s\n' "$n" >"$P/.loop/failures"
+  history_add failed "$(cur_get ITEM)" "$1"
+  if [ "$n" -ge 3 ]; then
+    set_status paused
+    queue_urgent "Paused after $n failed runs in a row (last: $1). Check .loop/loop.log, then: loop start $PNAME"
+    stop_agent >/dev/null 2>&1 || true
+  fi
+  git_commit "Run failed at step: $1" || true
+}
+
+reset_failures() { printf '0\n' >"$P/.loop/failures"; }
+
+# --------------------------------------------------------------- steps ---
+
+parked_list() {
+  local f out=""
+  for f in "$P/.loop/parked"/A-*; do
+    [ -f "$f" ] || continue
+    out="$out $(basename "$f") (waiting on $(grep -E '^WAITING=' "$f" | cut -d= -f2-))"
+  done
+  printf '%s' "${out:- none}"
+}
+
+unpark_answered() {
+  local f d item
+  for f in "$P/.loop/parked"/A-*; do
+    [ -f "$f" ] || continue
+    d=$(grep -E '^WAITING=' "$f" | cut -d= -f2- || true)
+    if [ -n "$d" ] && decision_answered "$d"; then
+      if [ -f "$P/.loop/current" ]; then continue; fi
+      item=$(basename "$f")
+      grep -v '^WAITING=' "$f" >"$P/.loop/current"
+      rm -f "$f"
+      log "$item: $d answered; resuming it."
+      history_add resumed "$item" "$d answered"
+      git_commit "$item resumed ($d answered)"
+    fi
+  done
+}
+
+park_current() { # decision-id
+  local item
+  item=$(cur_get ITEM)
+  { cat "$P/.loop/current"; printf 'WAITING=%s\n' "$1"; } >"$P/.loop/parked/$item"
+  rm -f "$P/.loop/current"
+  history_add parked "$item" "waiting on $1"
+  log "$item parked until $1 is answered."
+  git_commit "$item parked (waiting on $1)"
+}
+
+plan_step() { # sets NEXT_NONE when there is nothing left to do
+  NEXT_NONE=""
+  rm -f "$P/.loop/tmp/next"
+  export P_PARKED
+  P_PARKED=$(parked_list)
+  run_claude plan _rules plan || { record_failure plan; return 1; }
+  if ! has_text "$P/.loop/tmp/next"; then
+    log "Planner wrote no .loop/tmp/next"
+    record_failure plan
+    return 1
+  fi
+  if grep -q '^NONE' "$P/.loop/tmp/next"; then
+    NEXT_NONE=$(sed -n 's/^NONE:[[:space:]]*//p' "$P/.loop/tmp/next" | head -n 1)
+    : "${NEXT_NONE:=nothing eligible left}"
+    git_commit "Plan: nothing left ($NEXT_NONE)"
+    return 0
+  fi
+  local item report
+  item=$(sed -n 's/^ITEM:[[:space:]]*//p' "$P/.loop/tmp/next" | head -n 1 | tr -d '\r[:space:]')
+  report=$(sed -n 's/^REPORT:[[:space:]]*//p' "$P/.loop/tmp/next" | head -n 1 | tr -d '\r[:space:]')
+  if ! valid_item "$item" || ! valid_report "$report"; then
+    log "Planner output not understood: item='$item' report='$report'"
+    record_failure plan
+    return 1
+  fi
+  cur_write "$item" "$report" 0
+  history_add planned "$item" "$report"
+  git_commit "Plan: next item $item"
+}
+
+author_step() { # sets AUTHOR_BLOCKED
+  AUTHOR_BLOCKED=""
+  local item report round next st
+  item=$(cur_get ITEM)
+  report=$(cur_get REPORT)
+  round=$(cur_get ROUND)
+  next=$((round + 1))
+  export P_ITEM P_REPORT P_ROUND P_LAST_REVIEW P_RESPONSE_FILE
+  P_ITEM=$item
+  P_REPORT=$report
+  P_ROUND=$next
+  rm -f "$P/.loop/tmp/author-status"
+  if [ "$round" -eq 0 ]; then
+    run_claude "author-r$next" _rules author-draft || { record_failure "author draft"; return 1; }
+  else
+    P_LAST_REVIEW="reviews/$(lc "$item")-r$round-gemini.md"
+    P_RESPONSE_FILE="reviews/$(lc "$item")-r$round-claude-response.md"
+    run_claude "author-r$next" _rules author-revise || { record_failure "author revise"; return 1; }
+  fi
+  if [ ! -f "$P/$report" ]; then
+    log "Claude did not write $report"
+    record_failure "author (no report written)"
+    return 1
+  fi
+  if [ "$round" -eq 0 ]; then
+    git_commit "$item r$next: Claude draft"
+  else
+    git_commit "$item r$next: Claude revision"
+  fi
+  st=$(head -n 1 "$P/.loop/tmp/author-status" 2>/dev/null | tr -d '\r' || true)
+  case $st in
+    BLOCKED*)
+      AUTHOR_BLOCKED=$(printf '%s' "$st" | grep -Eo 'D-[0-9]+' | head -n 1 || true)
+      : "${AUTHOR_BLOCKED:=unknown}"
+      ;;
+  esac
+}
+
+do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
+  local item report round next reviewfile pfile
+  item=$(cur_get ITEM)
+  report=$(cur_get REPORT)
+  round=$(cur_get ROUND)
+  [ -n "$item" ] || die "no current item (run /crosscheck or loop once first)"
+  [ -f "$P/$report" ] || { log "Report $report is missing."; return 1; }
+  next=$((round + 1))
+  reviewfile="reviews/$(lc "$item")-r$next-gemini.md"
+  pfile="$P/.loop/tmp/review-prompt.md"
+  export P_ITEM P_REPORT P_ROUND P_ROUND_NOTE
+  P_ITEM=$item
+  P_REPORT=$report
+  P_ROUND=$next
+  if [ "$round" -eq 0 ]; then
+    P_ROUND_NOTE="This is the first review of this report."
+  else
+    P_ROUND_NOTE="This is review round $next. Your previous review and the author's point-by-point response are included. Do not re-raise points the author accepted and fixed. If you still disagree with a point the author rejected, re-raise it once, with your evidence; otherwise drop it."
+  fi
+  export_common_vars
+  {
+    render review
+    printf '\n# Material to audit\n'
+    embed BRIEF.md
+    embed ASSUMPTIONS.md
+    embed "$report"
+    if [ "$round" -ge 1 ]; then
+      embed "reviews/$(lc "$item")-r$round-gemini.md"
+      embed "reviews/$(lc "$item")-r$round-claude-response.md"
+    fi
+  } >"$pfile"
+  git_commit "$item: before review r$next" || true
+  run_reviewer "$pfile" "$P/$reviewfile" || { record_failure "review"; return 1; }
+  LAST_VERDICT=$(review_verdict "$P/$reviewfile")
+  LAST_MF=$(review_mustfix "$P/$reviewfile")
+  : "${LAST_MF:=0}"
+  if [ -z "$LAST_VERDICT" ]; then
+    log "Review had no VERDICT line; treating it as REVISE."
+    LAST_VERDICT=REVISE
+  fi
+  if [ "$LAST_VERDICT" = PASS ] && [ "$LAST_MF" -gt 0 ]; then LAST_VERDICT=REVISE; fi
+  LAST_REVIEW=$reviewfile
+  cur_write "$item" "$report" "$next" "$LAST_VERDICT"
+  history_add reviewed "$item" "r$next $LAST_VERDICT must-fix=$LAST_MF"
+  git_commit "$item r$next: $REVIEW_MODEL review - $LAST_VERDICT ($LAST_MF must-fix)"
+}
+
+record_close() { # outcome
+  local item round
+  item=$(cur_get ITEM)
+  round=$(cur_get ROUND)
+  history_add closed "$item" "$1 r$round"
+  rm -f "$P/.loop/current"
+  reset_failures
+  git_commit "$item closed ($1 after $round review round(s))"
+}
+
+close_step() { # outcome
+  local item round
+  item=$(cur_get ITEM)
+  round=$(cur_get ROUND)
+  export P_ITEM P_REPORT P_ROUND P_OUTCOME P_LAST_REVIEW
+  P_ITEM=$item
+  P_REPORT=$(cur_get REPORT)
+  P_ROUND=$round
+  P_OUTCOME=$1
+  P_LAST_REVIEW="reviews/$(lc "$item")-r$round-gemini.md"
+  run_claude close _rules close || { record_failure close; return 1; }
+  record_close "$1"
+}
+
+summary_step() { # normal|final ; sets CONVERGED
+  CONVERGED=""
+  export P_SUMMARY_MODE
+  P_SUMMARY_MODE=$1
+  rm -f "$P/.loop/tmp/summary-status"
+  run_claude "summary-$1" _rules summary || { record_failure summary; return 1; }
+  if grep -qi 'CONVERGED:[[:space:]]*yes' "$P/.loop/tmp/summary-status" 2>/dev/null; then CONVERGED=yes; fi
+  git_commit "Summary updated ($1)"
+}
+
+finalize() { # reason
+  summary_step final || return 1
+  set_status signoff
+  history_add signoff "-" "$1"
+  git_commit "Ready for sign-off: $1"
+  queue_urgent "Ready for sign-off: $1. Read SUMMARY.md, then: loop signoff $PNAME"
+  stop_agent >/dev/null 2>&1 || true
+}
+
+work_item() {
+  local round
+  while :; do
+    round=$(cur_get ROUND)
+    if [ "$(cur_get VERDICT)" = PASS ]; then
+      close_step pass || return 1
+      break
+    fi
+    if [ "$round" -ge "$MAX_ROUNDS" ]; then
+      close_step maxrounds || return 1
+      break
+    fi
+    author_step || return 1
+    if [ -n "$AUTHOR_BLOCKED" ]; then
+      park_current "$AUTHOR_BLOCKED"
+      return 0
+    fi
+    do_review || return 1
+    if [ "$LAST_VERDICT" = PASS ]; then
+      close_step pass || return 1
+      break
+    fi
+  done
+  if [ $(( $(closed_total) % SUMMARY_EVERY )) -eq 0 ]; then
+    summary_step normal || return 1
+    if [ "$CONVERGED" = yes ]; then finalize "all done-criteria met or waiting only on you"; fi
+  fi
+}
+
+run_cycle() {
+  local n
+  n=$(closed_today)
+  if [ "$n" -ge "$MAX_ITEMS_PER_DAY" ]; then
+    log "Daily limit reached ($n of $MAX_ITEMS_PER_DAY items today)."
+    return 0
+  fi
+  unpark_answered
+  if [ -z "$(cur_get ITEM)" ]; then
+    plan_step || return 1
+    if [ -n "$NEXT_NONE" ]; then
+      finalize "$NEXT_NONE"
+      return 0
+    fi
+  fi
+  work_item
+}
+
+# --------------------------------------------------------------- launchd ---
+
+agent_label() { printf 'com.ailoop.%s' "$(slugify "$PNAME")"; }
+agent_plist() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$(agent_label)"; }
+
+start_agent() {
+  is_macos || die "unattended runs use launchd (macOS). Elsewhere, have cron run: $KIT_HOME/bin/loop tick \"$P\""
+  local label plist uid
+  label=$(agent_label)
+  plist=$(agent_plist)
+  uid=$(id -u)
+  mkdir -p "$HOME/Library/LaunchAgents"
+  cat >"$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$(xml_escape "$label")</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>$(xml_escape "$KIT_HOME/bin/loop")</string>
+    <string>tick</string>
+    <string>$(xml_escape "$P")</string>
+  </array>
+  <key>StartInterval</key><integer>$((TICK_MINUTES * 60))</integer>
+  <key>RunAtLoad</key><true/>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$(xml_escape "$PATH")</string>
+    <key>HOME</key><string>$(xml_escape "$HOME")</string>
+  </dict>
+  <key>StandardOutPath</key><string>$(xml_escape "$P/.loop/launchd.log")</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$P/.loop/launchd.log")</string>
+</dict>
+</plist>
+EOF
+  launchctl bootout "gui/$uid/$label" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$uid" "$plist"
+}
+
+stop_agent() {
+  is_macos || return 0
+  launchctl bootout "gui/$(id -u)/$(agent_label)" >/dev/null 2>&1 || true
+}
+
+agent_running() {
+  is_macos || return 1
+  launchctl print "gui/$(id -u)/$(agent_label)" >/dev/null 2>&1
+}
+
+# ------------------------------------------------------------ commands ---
+
+cmd_tick() {
+  resolve_project "${1:-.}"
+  acquire_lock || exit 0
+  trap release_lock EXIT
+  if ! git_pull; then
+    if [ ! -f "$P/.loop/pull-failed" ]; then
+      : >"$P/.loop/pull-failed"
+      queue_urgent "git pull failed (network, GitHub sign-in, or an edit on GitHub that conflicts with local work). The loop is waiting; check $P"
+    fi
+    flush_notifications
+    exit 1
+  fi
+  rm -f "$P/.loop/pull-failed"
+  local st
+  st=$(get_status)
+  if [ "$st" = active ]; then
+    run_cycle || log "Cycle ended early; see the lines above."
+  else
+    log "Status is '$st'; nothing to run."
+  fi
+  notify_new_decisions
+  git_commit "Loop bookkeeping" || true
+  flush_notifications
+  git_push
+}
+
+cmd_once() {
+  resolve_project "${1:-.}"
+  local st
+  st=$(get_status)
+  case $st in
+    approved|active|paused) ;;
+    draft) die "the brief isn't approved yet. Run /intake in Claude Code, then: loop approve" ;;
+    *) die "status is '$st'. Use: loop reopen $PNAME" ;;
+  esac
+  acquire_lock || exit 1
+  trap release_lock EXIT
+  git_pull || die "git pull failed; resolve it first."
+  [ "$st" = paused ] && reset_failures
+  run_cycle || log "Cycle ended early; see the lines above."
+  notify_new_decisions
+  git_commit "Loop bookkeeping" || true
+  flush_notifications
+  git_push
+  cmd_status_inner
+}
+
+cmd_status_inner() {
+  local item ob oc
+  item=$(cur_get ITEM)
+  ob=$(open_decisions | awk -F'\t' '$2 == "BLOCKING"' | wc -l | tr -d ' ')
+  oc=$(open_decisions | awk -F'\t' '$2 != "BLOCKING"' | wc -l | tr -d ' ')
+  printf '\nProject:   %s\nFolder:    %s\nStatus:    %s%s\n' "$PNAME" "$P" "$(get_status)" \
+    "$(agent_running && echo ' (unattended runs scheduled)' || true)"
+  printf 'Autonomy:  %s | rounds/item: %s | items/day: %s | max depth: %s\n' \
+    "$AUTONOMY" "$MAX_ROUNDS" "$MAX_ITEMS_PER_DAY" "$MAX_DEPTH"
+  if [ -n "$item" ]; then
+    printf 'Current:   %s -> %s (reviews done: %s)\n' "$item" "$(cur_get REPORT)" "$(cur_get ROUND)"
+  else
+    printf 'Current:   none\n'
+  fi
+  printf 'Parked:   %s\n' "$(parked_list)"
+  printf 'Done:      %s total, %s today\n' "$(closed_total)" "$(closed_today)"
+  printf 'Questions: %s blocking, %s can wait (DECISIONS.md)\n' "$ob" "$oc"
+  if [ -f "$P/.loop/history.tsv" ]; then
+    printf '\nRecent:\n'
+    tail -n 6 "$P/.loop/history.tsv" | sed 's/^/  /'
+  fi
+}
+
+cmd_status() { resolve_project "${1:-.}"; cmd_status_inner; }
+
+cmd_list() {
+  local f d
+  [ -d "$PROJECTS_DIR" ] || { echo "No projects yet ($PROJECTS_DIR doesn't exist)."; return 0; }
+  for f in "$PROJECTS_DIR"/*/project.env; do
+    [ -f "$f" ] || continue
+    d=$(dirname "$f")
+    printf '%-28s %s\n' "$(basename "$d")" "$(head -n 1 "$d/.loop/status" 2>/dev/null || echo '?')"
+  done
+}
+
+cmd_start() {
+  resolve_project "${1:-.}"
+  local st
+  st=$(get_status)
+  case $st in
+    approved|active|paused) ;;
+    draft) die "the brief isn't approved yet. Run /intake in Claude Code first." ;;
+    *) die "status is '$st'. Use: loop reopen $PNAME" ;;
+  esac
+  reset_failures
+  set_status active
+  git_commit "Unattended runs started"
+  start_agent
+  echo "Started $PNAME: a run every $TICK_MINUTES minutes (the first one starts now)."
+  echo "Logs: $P/.loop/loop.log"
+}
+
+cmd_stop() {
+  resolve_project "${1:-.}"
+  stop_agent
+  if [ "$(get_status)" = active ]; then set_status paused; fi
+  git_commit "Unattended runs stopped"
+  echo "Stopped unattended runs for $PNAME."
+}
+
+cmd_approve() {
+  resolve_project "${1:-.}"
+  [ -f "$P/BRIEF.md" ] || die "BRIEF.md is missing"
+  case $(get_status) in
+    draft|approved) set_status approved ;;
+    *) die "status is '$(get_status)'; approve only applies to a new brief" ;;
+  esac
+  git_commit "Brief approved"
+  echo "Approved. Next: /crosscheck in Claude Code for a supervised round, or: loop start $PNAME"
+}
+
+cmd_reopen() {
+  resolve_project "${1:-.}"
+  set_status approved
+  git_commit "Project reopened"
+  echo "Reopened. Add questions to AGENDA.md (Queue) or change ASSUMPTIONS.md, then: loop start $PNAME"
+}
+
+cmd_review() {
+  resolve_project "${1:-.}"
+  do_review || die "review failed; see $P/.loop/loop.log"
+  printf 'VERDICT=%s\nMUST_FIX=%s\nREVIEW=%s\nROUND=%s\n' "$LAST_VERDICT" "$LAST_MF" "$LAST_REVIEW" "$(cur_get ROUND)"
+}
+
+cmd_review_intake() {
+  resolve_project "${1:-.}"
+  local pfile="$P/.loop/tmp/intake-review-prompt.md" f rel total=0 size
+  export_common_vars
+  {
+    render intake-review
+    printf '\n# Material to audit\n'
+    embed BRIEF.md
+    embed ASSUMPTIONS.md
+    embed AGENDA.md
+    embed DECISIONS.md
+    printf '\n# Source files (text files excerpted, others listed by name)\n'
+    (cd "$P" && find sources -type f ! -name '.gitkeep' ! -name '.DS_Store' 2>/dev/null | LC_ALL=C sort) |
+    while IFS= read -r rel; do
+      case $(lc "$rel") in
+        *.md|*.txt|*.csv|*.tsv|*.json)
+          size=$(wc -c <"$P/$rel" | tr -d ' ')
+          if [ "$total" -lt 250000 ]; then
+            embed "$rel" 40000
+            total=$((total + (size < 40000 ? size : 40000)))
+          else
+            printf -- '- %s (not excerpted: size limit reached)\n' "$rel"
+          fi
+          ;;
+        *) printf -- '- %s (binary or office file; not excerpted)\n' "$rel" ;;
+      esac
+    done
+  } >"$pfile"
+  git_commit "Intake: before Gemini review" || true
+  run_reviewer "$pfile" "$P/reviews/intake-gemini.md" || die "intake review failed; see $P/.loop/tmp/review.err"
+  git_commit "Intake: $REVIEW_MODEL review"
+  printf 'VERDICT=%s\nMUST_FIX=%s\nREVIEW=reviews/intake-gemini.md\n' \
+    "$(review_verdict "$P/reviews/intake-gemini.md")" "$(review_mustfix "$P/reviews/intake-gemini.md")"
+}
+
+cmd_set_current() {
+  local proj=. item report
+  if [ $# -ge 3 ]; then proj=$1; shift; fi
+  item=${1:-}
+  report=${2:-}
+  resolve_project "$proj"
+  valid_item "$item" || die "ITEM must look like A-012"
+  valid_report "$report" || die "REPORT must look like reports/a-012-short-slug.md"
+  [ -z "$(cur_get ITEM)" ] || die "item $(cur_get ITEM) is already in progress"
+  cur_write "$item" "$report" 0
+  history_add planned "$item" "$report (supervised)"
+  git_commit "Plan: next item $item (supervised)"
+  echo "Current item: $item -> $report"
+}
+
+cmd_finish_item() {
+  local proj=. outcome
+  if [ $# -ge 2 ]; then proj=$1; shift; fi
+  outcome=${1:-}
+  case $outcome in pass|maxrounds) ;; *) die "outcome must be pass or maxrounds" ;; esac
+  resolve_project "$proj"
+  [ -n "$(cur_get ITEM)" ] || die "no current item"
+  record_close "$outcome"
+  git_push
+  echo "Closed. Items done: $(closed_total)."
+}
+
+cmd_commit() {
+  local proj=. msg
+  if [ $# -ge 2 ]; then proj=$1; shift; fi
+  msg=${1:-"Update"}
+  resolve_project "$proj"
+  git_commit "$msg"
+  git_push
+}
+
+cmd_digest() {
+  resolve_project "${1:-.}"
+  notify_new_decisions
+  flush_notifications force
+}
+
+cmd_notify_test() {
+  [ -n "$NTFY_TOPIC" ] || die "NTFY_TOPIC is empty in $KIT_HOME/config/kit.env"
+  P="" notify "ai-loop-kit" default "white_check_mark" "Test notification. If you see this, the loop can reach your phone."
+  echo "Sent to topic $NTFY_TOPIC on $NTFY_SERVER."
+}
+
+cmd_signoff() {
+  resolve_project "${1:-.}"
+  local st dest
+  st=$(get_status)
+  [ "$st" = signoff ] || [ "${2:-}" = "--force" ] ||
+    die "status is '$st', not 'signoff'. Add --force to sign off anyway."
+  stop_agent
+  if [ -n "$DRIVE_EXPORT_DIR" ] && [ -d "$DRIVE_EXPORT_DIR" ]; then
+    dest="$DRIVE_EXPORT_DIR/$PNAME"
+    mkdir -p "$dest"
+    cp "$P/SUMMARY.md" "$dest/$PNAME - Final summary.md"
+    if [ -d "$P/outputs" ]; then
+      find "$P/outputs" -type f ! -name '.gitkeep' ! -name '.DS_Store' -exec cp {} "$dest/" \;
+    fi
+    echo "Copied the final summary and outputs/ to: $dest"
+  else
+    echo "DRIVE_EXPORT_DIR isn't set (or doesn't exist), so nothing was copied to Drive."
+  fi
+  set_status dormant
+  history_add dormant "-" "signed off"
+  git_commit "Signed off"
+  git_push
+  echo "$PNAME is signed off and dormant. To continue later: loop reopen $PNAME"
+}
+
+# ----------------------------------------------------------------- main ---
+
+cmd=${1:-help}
+[ $# -gt 0 ] && shift
+case $cmd in
+  tick) cmd_tick "$@" ;;
+  once) cmd_once "$@" ;;
+  status) cmd_status "$@" ;;
+  list) cmd_list ;;
+  start) cmd_start "$@" ;;
+  stop) cmd_stop "$@" ;;
+  approve) cmd_approve "$@" ;;
+  reopen) cmd_reopen "$@" ;;
+  review) cmd_review "$@" ;;
+  review-intake) cmd_review_intake "$@" ;;
+  set-current) cmd_set_current "$@" ;;
+  finish-item) cmd_finish_item "$@" ;;
+  commit) cmd_commit "$@" ;;
+  digest) cmd_digest "$@" ;;
+  notify-test) cmd_notify_test ;;
+  signoff) cmd_signoff "$@" ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 1 ;;
+esac
