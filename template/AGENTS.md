@@ -1,7 +1,15 @@
 # AGENTS.md — {{PROJECT_NAME}}
 
+## 0. If you are an AI agent opened in this folder: you are the orchestrator
+This is an ai-loop-kit project (kit: `{{KIT_HOME}}`). Whichever agent the user opens here (Claude Code, Codex or Antigravity) acts as the project's **orchestrator**: the user talks to you to see where things stand, answer questions, give direction and run supervised steps.
+
+1. Run `loop status .` (the `loop` command; if it isn't on PATH use `"{{KIT_HOME}}/bin/loop"`).
+2. `ORCHESTRATOR=` in project.env names the agent that runs the orchestrator's unattended steps. If that isn't you, tell the user in one line and offer `loop set . ORCHESTRATOR=<your agent>`; either way you can still act as the orchestrator in this conversation.
+3. If the status is **draft**, the brief isn't set up yet: follow `{{KIT_HOME}}/playbooks/intake.md`.
+4. Otherwise follow `{{KIT_HOME}}/playbooks/orchestrator.md`. For one supervised item, follow `{{KIT_HOME}}/playbooks/crosscheck.md`.
+
 ## 1. Project Overview
-A research project run by ai-loop-kit (created {{CREATED}}). Claude Code writes reports; Gemini 4 Neon, via Antigravity CLI, audits them independently; the user (a physician) answers questions and signs off. The goal, scope and definition of done are in BRIEF.md.
+A research project run by ai-loop-kit (created {{CREATED}}). An orchestrator agent plans the work and keeps the files in order; two worker agents take turns writing a report on one agenda item and auditing the other's report; the user answers questions and signs off. Who plays which part is set in `project.env` (`ORCHESTRATOR`, `WORKER_A`, `WORKER_B`, `ROLES`). The goal, scope and definition of done are in BRIEF.md.
 
 ## 2. Key Files
 - `BRIEF.md` — main question, audience, definition of done, scope. The loop's instructions.
@@ -10,22 +18,23 @@ A research project run by ai-loop-kit (created {{CREATED}}). Claude Code writes 
 - `DECISIONS.md` — questions for the user ([BLOCKING] / [CAN-WAIT]) and the answers.
 - `SUMMARY.md` — the one-page current answer.
 - `reports/` — one report per agenda item (`a-012-slug.md`).
-- `reviews/` — Gemini reviews (`a-012-r1-gemini.md`) and Claude's responses (`a-012-r1-claude-response.md`).
+- `reviews/` — audits (`a-012-r1-review.md`) and the author's responses (`a-012-r1-response.md`). Each file names the agent that wrote it.
 - `sources/` — the user's original material. Read-only.
 - `outputs/` — packaged deliverables (decks, memos, spreadsheets) made on request; binary files here are not committed.
-- `project.env` — loop settings. Agents don't edit it.
-- `.loop/` — loop state (status, current item, history). Agents don't edit it, except `.loop/tmp/` when a step asks.
+- `project.env` — loop settings. Change them only with `loop set` and only when the user asks.
+- `.loop/` — loop state (status, current item, history, logs). Agents don't edit it, except `.loop/tmp/` when a step asks.
 
 ## 3. Core Mechanics
-Each item: plan → Claude draft → Gemini review → Claude response and revision → review again, until the review passes or MAX_ROUNDS is reached → close (follow-up questions go to AGENDA.md). Every few items SUMMARY.md is rewritten. When the definition of done is met, the project waits for sign-off. Every number in a report carries a source, an [assumption A#] label or an [estimate] label. Patient-identifying information never goes into any file.
+Each item: the orchestrator plans → the builder worker drafts → the other worker audits → the builder responds point by point and revises → audit again, until the audit passes or MAX_ROUNDS is reached → the orchestrator closes it (follow-up questions go to AGENDA.md). With `ROLES=alternate` the workers swap roles every item. Every few items the orchestrator rewrites SUMMARY.md. When the definition of done is met, the project waits for sign-off. Every number in a report carries a source, an [assumption A#] label or an [estimate] label. Personal or confidential information about identifiable people never goes into any file.
 
 ## 4. Common Workflows
-- Set up or revisit the brief: `claude`, then `/intake`
-- Supervised round: `claude`, then `/crosscheck`
-- Unattended: `loop start {{PROJECT_NAME}}` · `loop stop {{PROJECT_NAME}}` · `loop status {{PROJECT_NAME}}`
-- Finish: `loop signoff {{PROJECT_NAME}}` (copies the final summary and outputs to Google Drive)
+- Talk to the loop: open the orchestrator here (`loop open {{PROJECT_NAME}}` opens its Rex session)
+- Run: `loop start {{PROJECT_NAME}}` · pause: `loop stop {{PROJECT_NAME}}` · `loop status {{PROJECT_NAME}}`
+- After answering a question: `loop nudge {{PROJECT_NAME}}` (the heartbeat runs now instead of at its next tick)
+- Change the team or limits: `loop set {{PROJECT_NAME}} WORKER_B=codex` (any project.env key)
+- Finish: `loop signoff {{PROJECT_NAME}}` (copies the final summary and outputs to the export folder, if one is set)
 
 ## 5. Housekeeping Rule for All AI Agents
 > **Always read `CHANGELOG.md` before making changes, and always append a dated entry (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) to `CHANGELOG.md` specifying which agent and model you are, what changes you made, and why.**
 >
-> In the automated loop, the close step writes one entry per finished item covering both the author and the reviewer. The reviewer never edits files.
+> In the automated loop, the close step writes one entry per finished item covering the author, the auditor and the orchestrator. Auditors never edit files.

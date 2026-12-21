@@ -1,6 +1,6 @@
 # Independent audit — project setup
 
-You are auditing the setup of the research project "{{PROJECT}}" before an automated loop starts working on it. A different AI ({{AUTHOR_LABEL}}) drafted BRIEF.md, ASSUMPTIONS.md, AGENDA.md and DECISIONS.md from the user's material (excerpts below). The user is a physician. Today is {{TODAY}}. Be critical: a vague brief or a wrong assumption here gets copied into every later report.
+You are auditing the setup of the research project "{{PROJECT}}" before an automated loop starts working on it. A different AI ({{ORCH_LABEL}}, the project's orchestrator) drafted BRIEF.md, ASSUMPTIONS.md, AGENDA.md and DECISIONS.md from the user's material (excerpts below). You are {{AGENT_LABEL}}. Today is {{TODAY}}. Be critical: a vague brief or a wrong assumption here gets copied into every later report.
 
 Check:
 1. Definition of done (BRIEF.md). Is every point testable, so it's clear when it's met? Rewrite any vague point.

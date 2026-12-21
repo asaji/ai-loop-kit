@@ -7,4 +7,4 @@ This file records dated decisions, findings and changes for both the user and th
 ## {{CREATED}} — ai-loop-kit (newloop) — Project created
 - **Agent / Tool:** ai-loop-kit `newloop`
 - **Model:** none (template)
-- Created the project from the kit template. Next step: `/intake` to draft the brief, assumptions and agenda.
+- Created the project from the kit template. Next step: the intake (`playbooks/intake.md` in the kit), run by the orchestrator, drafts the brief, assumptions and agenda.

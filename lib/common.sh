@@ -10,31 +10,52 @@ kit_load_config() {
   if [ ! -f "$KIT_CONFIG" ]; then
     KIT_CONFIG="$KIT_HOME/config/kit.env.example"
   fi
-  # kit.env is yours (it is never edited by the AIs), so it is sourced.
+  # kit.env is yours (the AIs only change it through `loop config`, which
+  # validates every value), so it is sourced.
   # shellcheck disable=SC1090
   . "$KIT_CONFIG"
 
   : "${PROJECTS_DIR:=$HOME/ai-projects}"
+
+  # Agents. Older kit.env files used AUTHOR_* / REVIEW_* names; they still work.
   : "${CLAUDE_BIN:=claude}"
-  : "${AUTHOR_MODEL:=}"
-  : "${AUTHOR_LABEL:=Claude Code}"
-  : "${AUTHOR_MAX_TURNS:=60}"
-  : "${AUTHOR_TIMEOUT_SEC:=2400}"
+  : "${CLAUDE_MODEL:=${AUTHOR_MODEL:-}}"
+  : "${CLAUDE_LABEL:=${AUTHOR_LABEL:-Claude Code}}"
+  : "${CLAUDE_MAX_TURNS:=${AUTHOR_MAX_TURNS:-60}}"
   : "${CLAUDE_ALLOWED_TOOLS:=Read,Write,Edit,Glob,Grep,WebSearch,WebFetch}"
+  : "${CLAUDE_READ_TOOLS:=Read,Glob,Grep,WebSearch,WebFetch}"
+  : "${CODEX_BIN:=codex}"
+  : "${CODEX_MODEL:=}"
+  : "${CODEX_LABEL:=Codex}"
+  : "${CODEX_EXTRA_ARGS:=}"
   : "${AGY_BIN:=agy}"
-  : "${REVIEW_MODEL:=Gemini 4 Neon}"
-  : "${REVIEW_MODEL_ARGS:=}"
+  : "${AGY_MODEL_ARGS:=${REVIEW_MODEL_ARGS:-}}"
+  : "${AGY_EXTRA_ARGS:=}"
+  : "${AGY_LABEL:=${REVIEW_MODEL:-Gemini (Antigravity CLI)}}"
+  : "${AGY_CMD:=${REVIEW_CMD:-}}"
+  : "${STEP_TIMEOUT_SEC:=${AUTHOR_TIMEOUT_SEC:-2400}}"
   : "${REVIEW_TIMEOUT_SEC:=1200}"
-  : "${REVIEW_CMD:=}"
+  : "${DEFAULT_ORCHESTRATOR:=claude}"
+  : "${DEFAULT_WORKERS:=claude,agy}"
+
+  # Heartbeat: rex | launchd | terminal
+  : "${HEARTBEAT:=rex}"
+  : "${REX_BIN:=rex}"
+
+  # Notifications. An older kit.env without NOTIFY but with a topic keeps ntfy on.
   : "${NTFY_SERVER:=https://ntfy.sh}"
   : "${NTFY_TOPIC:=}"
+  if [ -z "${NOTIFY:-}" ]; then
+    if [ -n "$NTFY_TOPIC" ]; then NOTIFY=ntfy; else NOTIFY=none; fi
+  fi
   : "${NTFY_DETAIL:=titles}"
   : "${QUIET_START:=21}"
   : "${QUIET_END:=7}"
   : "${DIGEST_HOURS:=7 17}"
+
   : "${GITHUB_AUTO_CREATE:=1}"
   : "${GITHUB_OWNER:=}"
-  : "${DRIVE_EXPORT_DIR:=}"
+  : "${EXPORT_DIR:=${DRIVE_EXPORT_DIR:-}}"
 }
 
 # project.env can be touched by the AIs in principle, so it is never
@@ -44,6 +65,17 @@ kv_get() { # file key default
   v=$(grep -E "^$2=" "$1" 2>/dev/null | tail -n 1 | cut -d= -f2- |
       sed -E 's/[[:space:]]+#.*$//; s/^"//; s/"$//' || true)
   if [ -n "$v" ]; then printf '%s' "$v"; else printf '%s' "$3"; fi
+}
+
+# Set KEY=value in a KEY=value file: replace the last such line, or append.
+kv_set() { # file key value [quote]
+  local file=$1 key=$2 val=$3 q=${4:-}
+  [ -f "$file" ] || : >"$file"
+  if grep -qE "^$key=" "$file"; then
+    K="$key" V="$q$val$q" perl -pi -e 's/^\Q$ENV{K}\E=.*$/$ENV{K}=$ENV{V}/' "$file"
+  else
+    printf '%s=%s%s%s\n' "$key" "$q" "$val" "$q" >>"$file"
+  fi
 }
 
 int_setting() { # key default
@@ -78,6 +110,10 @@ is_macos() { [ "$(uname -s)" = Darwin ]; }
 
 today() { date +%F; }
 
+clock_at() { # epoch -> HH:MM (local time; works with BSD and GNU date)
+  perl -e '@t = localtime(shift); printf "%02d:%02d", $t[2], $t[1]' "$1"
+}
+
 # Run a command with a time limit. macOS has no `timeout`, so perl's alarm
 # is used: SIGALRM survives exec and ends the command when time is up.
 with_timeout() {
@@ -94,6 +130,13 @@ xml_escape() {
   printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
 
+in_cloud_folder() { # path
+  case $1 in
+    *"Mobile Documents"*|*CloudStorage*|*"Google Drive"*|*Dropbox*|*OneDrive*) return 0 ;;
+  esac
+  return 1
+}
+
 # --------------------------------------------------------- notifications ---
 
 repo_web_url() {
@@ -108,9 +151,10 @@ repo_web_url() {
   printf '%s' "${u%.git}"
 }
 
+# Phone notifications are optional (NOTIFY=ntfy). With NOTIFY=none, Rex's
+# status display (see lib/rex.sh) is how the loop tells you it needs you.
 notify() { # title priority tags message [click-url]
-  if [ -z "$NTFY_TOPIC" ]; then
-    log "Notification skipped (NTFY_TOPIC is not set): $1"
+  if [ "$NOTIFY" != ntfy ] || [ -z "$NTFY_TOPIC" ]; then
     return 0
   fi
   local args

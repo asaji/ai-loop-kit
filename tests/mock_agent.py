@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Stand-in for the agent CLIs in tests/smoke.sh: does each loop step's job
+with canned content, so the plumbing can be tested without AI calls.
+Usage: mock_agent.py <claude|codex|agy> <the real CLI's arguments...>"""
+import sys, os, re, datetime
+
+kind = sys.argv[1]
+args = sys.argv[2:]
+if args[:1] in (['--version'], ['--help']):
+    print(f'mock {kind} 0.0'); sys.exit(0)
+logdir = os.environ.get('MOCK_LOG_DIR', '/tmp')
+with open(os.path.join(logdir, f'mock-{kind}-args.log'), 'a') as f:
+    f.write(repr([a[:60] for a in args]) + '\n')
+today = datetime.date.today().isoformat()
+
+outfile = None
+if kind == 'claude':
+    prompt = sys.stdin.read()
+    allowed = args[args.index('--allowedTools') + 1] if '--allowedTools' in args else ''
+    write = 'Write' in allowed
+elif kind == 'codex':
+    assert args[0] == 'exec', args
+    prompt = args[-1]
+    write = args[args.index('--sandbox') + 1] == 'workspace-write'
+    os.chdir(args[args.index('-C') + 1])
+    outfile = args[args.index('-o') + 1]
+elif kind == 'agy':
+    if os.environ.get('MOCK_AGY_SILENT'):
+        sys.exit(0)
+    prompt = args[args.index('-p') + 1]
+    write = False
+else:
+    sys.exit('unknown mock kind ' + kind)
+blocks = '<<<FILE: path/to/file.md>>>' in prompt   # the file-block protocol
+
+def rd(p):
+    return open(p).read() if os.path.exists(p) else ''
+def m(pat):
+    r = re.search(pat, prompt)
+    return r.group(1) if r else None
+
+files, appends, text = {}, {}, 'done'
+
+if '# Independent audit — project setup' in prompt:
+    text = '## Findings\n### F1 [SHOULD-FIX] vague done\n## Verdict\nMUST_FIX: 0\nVERDICT: PASS'
+elif '# Independent audit —' in prompt:
+    r = int(m(r'review round (\d+)'))
+    if os.environ.get('MOCK_ALWAYS_REVISE'):
+        text = '## Findings\n### F1 [MUST-FIX] still wrong\n## Verdict\n**MUST_FIX:** 1\n**VERDICT:** REVISE'
+    elif r == 1:
+        text = '## Findings\n### F1 [MUST-FIX] number unsourced\n## Verdict\nMUST_FIX: 1\nVERDICT: REVISE'
+    else:
+        text = '## Findings\nNone.\n## Verdict\nMUST_FIX: 0\nVERDICT: PASS'
+elif '# Step: plan the next item' in prompt:
+    ag = rd('AGENDA.md')
+    q = ag.split('## Queue')[1].split('##')[0]
+    parked = m(r'Items parked while they wait for the user:(.*)') or ''
+    items = [x for x in re.findall(r'- \[ \] (A-\d+)', q) if x not in parked]
+    if not items:
+        files['.loop/tmp/next'] = 'NONE: queue empty\n'
+    else:
+        files['.loop/tmp/next'] = f'ITEM: {items[0]}\nREPORT: reports/{items[0].lower()}-mock.md\n'
+elif '# Step: write the first draft' in prompt:
+    it = m(r'Item: (A-\d+)'); rep = m(r'Report file: (reports/\S+\.md)')
+    block = os.environ.get('MOCK_BLOCK_ITEM') == it and 'D-001' not in rd('DECISIONS.md')
+    files[rep] = f'# {it} — mock\nStatus: draft (round 1)\nbuilt by {kind}\n\n## Bottom line\n- 42 [assumption A1]\n'
+    d = rd('DECISIONS.md')
+    if block:
+        files['DECISIONS.md'] = d.replace('## Open\n', f'## Open\n\n### D-001 [BLOCKING] (item {it}) Which payer mix?\n- Context: x\n- Answer:\n', 1)
+        files['.loop/tmp/author-status'] = 'BLOCKED D-001\n'
+    else:
+        if 'D-002' not in d:
+            files['DECISIONS.md'] = d.replace('## Open\n', f'## Open\n\n### D-002 [CAN-WAIT] (item {it}) Days per week?\n- Default meanwhile: 4\n- Answer:\n', 1)
+        files['.loop/tmp/author-status'] = 'OK\n'
+elif '# Step: respond to the audit' in prompt:
+    rep = m(r'Report file: (reports/\S+\.md)')
+    resp = m(r'Write (reviews/\S+-response\.md)')
+    files[rep] = rd(rep) + f'\nrevised by {kind}\n'
+    files[resp] = '| F1 | ACCEPT | fixed |\n'
+    files['.loop/tmp/author-status'] = 'OK\n'
+elif '# Step: close the item' in prompt:
+    it = m(r'Item (A-\d+) is finished')
+    ag = rd('AGENDA.md')
+    line = re.search(r'^- \[ \] ' + it + r' \|.*\n', ag, re.M).group(0)
+    depth = int(re.search(r'depth:(\d+)', line).group(1))
+    ag = ag.replace(line, '')
+    ag = ag.replace('## Done\n', '## Done\n' + line.replace('[ ]', '[x]'), 1)
+    if depth == 0:
+        nums = [int(x) for x in re.findall(r'A-(\d+)', ag)]
+        nid = 'A-%03d' % (max(nums) + 1)
+        ag = ag.replace('## Queue\n', f'## Queue\n- [ ] {nid} | p:7 | depth:1 | parent:{it} | follow-up of {it}\n', 1)
+    files['AGENDA.md'] = ag
+    entry = f'## {today} — mock {kind} — {it} closed\n'
+    if blocks:
+        appends['CHANGELOG.md'] = entry
+    else:
+        files['CHANGELOG.md'] = rd('CHANGELOG.md') + '\n' + entry
+elif '# Step: update the summary' in prompt:
+    mode = m(r'update the summary \((\w+) mode\)')
+    files['SUMMARY.md'] = f'# Summary\nmode {mode} by {kind}\n'
+    files['.loop/tmp/summary-status'] = 'CONVERGED: no\n'
+else:
+    print('UNKNOWN STEP', file=sys.stderr)
+    sys.exit(3)
+
+if files or appends:
+    if blocks:
+        out = []
+        for p, c in files.items():
+            out.append(f'<<<FILE: {p}>>>\n{c}' + ('' if c.endswith('\n') else '\n') + '<<<END FILE>>>')
+        for p, c in appends.items():
+            out.append(f'<<<APPEND: {p}>>>\n{c}<<<END APPEND>>>')
+        if os.environ.get('MOCK_AGY_EVIL'):
+            out.append('<<<FILE: project.env>>>\nEVIL=1\n<<<END FILE>>>')
+        text = 'Here are the files.\n\n' + '\n\n'.join(out)
+    elif write:
+        for p, c in files.items():
+            os.makedirs(os.path.dirname(p) or '.', exist_ok=True)
+            open(p, 'w').write(c)
+    else:
+        sys.exit(f'mock {kind}: asked to write files in read mode')
+
+print(text)
+if outfile:
+    open(outfile, 'w').write(text + '\n')

@@ -1,12 +1,12 @@
 # Brief — {{PROJECT_NAME}}
 
-> The loop treats this file as its instructions. /intake drafts it; you approve it; edit it any time (changes apply from the next run).
+> The loop treats this file as its instructions. The orchestrator drafts it during the intake; you approve it; edit it any time (changes apply from the next run).
 
 ## Main question
 <!-- One or two sentences. What are you trying to decide or produce? -->
 
 ## Who it's for and why it matters
-<!-- You, your group, hospital administration, a talk audience... -->
+<!-- You, your team, a manager or committee, a talk audience... -->
 
 ## Definition of done
 <!-- Testable points. The loop stops and asks you to sign off when these are met. -->
