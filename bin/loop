@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # loop — run and manage ai-loop-kit projects.
-# Claude Code writes, Gemini (via Antigravity CLI) audits, you decide.
-# Run `loop help` for commands.
+# An orchestrator agent plans; two worker agents take turns writing and
+# auditing each other's work; you decide. Run `loop help` for commands.
 set -euo pipefail
 
 # Resolve the kit folder even when called through a symlink in ~/.local/bin.
@@ -16,6 +16,10 @@ export KIT_HOME
 
 # shellcheck source=../lib/common.sh
 . "$KIT_HOME/lib/common.sh"
+# shellcheck source=../lib/agents.sh
+. "$KIT_HOME/lib/agents.sh"
+# shellcheck source=../lib/rex.sh
+. "$KIT_HOME/lib/rex.sh"
 kit_load_config
 
 P=""
@@ -23,30 +27,39 @@ PNAME=""
 
 usage() {
   cat <<'EOF'
-loop — Claude + Gemini cross-check loop
+loop — an orchestrator and two cross-checking AI workers
 
 Everyday
   loop list                      All projects and their status
   loop status   [project]        Where a project stands
-  loop start    <project>        Run it unattended (launchd, every TICK_MINUTES)
-  loop stop     <project>        Stop unattended runs (status: paused)
+  loop start    <project>        Run it (HEARTBEAT=rex: opens its Rex session)
+  loop stop     <project>        Pause runs (status: paused)
+  loop open     <project>        Open the project's Rex session without starting it
+  loop run      [project]        The heartbeat: runs every TICK_MINUTES, in the foreground
+  loop nudge    [project]        Ask a running heartbeat to run now (e.g. after an answer)
   loop once     [project]        Run one full item now, in this terminal
-  loop digest   [project]        Send the phone digest now
-  loop signoff  <project>        Accept the result: copy finished products to Drive
+  loop signoff  <project>        Accept the result: copy finished products to EXPORT_DIR
   loop reopen   <project>        Wake a signed-off/dormant project to add questions
 
-Setup and supervised steps (used by /intake and /crosscheck)
-  loop approve       [project]   Mark the brief approved (after /intake)
-  loop review-intake [project]   Gemini audits BRIEF/ASSUMPTIONS/AGENDA
-  loop review        [project]   Gemini reviews the current item's report
-  loop set-current   [project] <ITEM> <REPORT>
+Settings and setup
+  loop doctor                    What's installed, configured and missing
+  loop config   [KEY=value...]   Show or change kit settings (config/kit.env)
+  loop set      [project] KEY=value...   Change a project's settings (project.env)
+  loop digest   [project]        Send the phone digest now (NOTIFY=ntfy)
+  loop notify-test               Send a test notification (NOTIFY=ntfy)
+
+Supervised steps (used by the orchestrator: intake and crosscheck playbooks)
+  loop approve       [project]   Mark the brief approved
+  loop review-intake [project]   A worker audits BRIEF/ASSUMPTIONS/AGENDA
+  loop set-current   [project] <ITEM> <REPORT> [--builder A|B]
+  loop build         [project] [--note "direction"]   The builder writes/revises the current item
+  loop review        [project]   The other worker audits the current item
   loop finish-item   [project] <pass|maxrounds>
   loop commit        [project] <message>
-  loop notify-test               Send a test notification to your phone
-  loop tick     <project>        One scheduled run (what launchd calls)
+  loop tick          <project>   One scheduled run (what the heartbeat calls)
 
 [project] is a folder path or a name under PROJECTS_DIR; default is the
-current folder.
+current folder. Agents: claude, codex, agy.
 EOF
 }
 
@@ -63,6 +76,12 @@ resolve_project() {
   fi
   PNAME=$(basename "$P")
   mkdir -p "$P/.loop/tmp" "$P/.loop/parked"
+  load_settings
+}
+
+# Read (and re-read) project.env. Bad values fall back to defaults.
+load_settings() {
+  local e="$P/project.env"
   MAX_ROUNDS=$(int_setting MAX_ROUNDS 3)
   MAX_ITEMS_PER_DAY=$(int_setting MAX_ITEMS_PER_DAY 6)
   MAX_DEPTH=$(int_setting MAX_DEPTH 2)
@@ -71,9 +90,23 @@ resolve_project() {
   [ "$MAX_ROUNDS" -ge 1 ] || MAX_ROUNDS=1
   [ "$SUMMARY_EVERY" -ge 1 ] || SUMMARY_EVERY=1
   [ "$TICK_MINUTES" -ge 5 ] || TICK_MINUTES=5
-  AUTONOMY=$(kv_get "$P/project.env" AUTONOMY scoped)
+  AUTONOMY=$(kv_get "$e" AUTONOMY scoped)
   case $AUTONOMY in propose|scoped|open) ;; *) AUTONOMY=scoped ;; esac
+  ORCHESTRATOR=$(kv_get "$e" ORCHESTRATOR claude)
+  WORKER_A=$(kv_get "$e" WORKER_A claude)
+  WORKER_B=$(kv_get "$e" WORKER_B agy)
+  agent_valid "$ORCHESTRATOR" || ORCHESTRATOR=claude
+  agent_valid "$WORKER_A" || WORKER_A=claude
+  agent_valid "$WORKER_B" || WORKER_B=agy
+  ROLES=$(kv_get "$e" ROLES alternate)
+  case $ROLES in alternate|fixed) ;; *) ROLES=alternate ;; esac
 }
+
+worker_agent() { # A|B
+  if [ "$1" = B ]; then printf '%s' "$WORKER_B"; else printf '%s' "$WORKER_A"; fi
+}
+
+other_role() { if [ "$1" = A ]; then printf 'B'; else printf 'A'; fi; }
 
 get_status() { head -n 1 "$P/.loop/status" 2>/dev/null | tr -d '[:space:]' || true; }
 set_status() { printf '%s\n' "$1" >"$P/.loop/status"; log "Status -> $1"; }
@@ -83,12 +116,35 @@ cur_get() { # KEY
   grep -E "^$1=" "$P/.loop/current" | tail -n 1 | cut -d= -f2- || true
 }
 
-cur_write() { # ITEM REPORT ROUND [LAST-VERDICT]
-  printf 'ITEM=%s\nREPORT=%s\nROUND=%s\nVERDICT=%s\n' "$1" "$2" "$3" "${4:-}" >"$P/.loop/current"
+cur_write() { # ITEM REPORT ROUND [LAST-VERDICT] [BUILDER]
+  local b=${5:-}
+  if [ -z "$b" ]; then b=$(cur_get BUILDER); fi
+  printf 'ITEM=%s\nREPORT=%s\nROUND=%s\nVERDICT=%s\nBUILDER=%s\n' "$1" "$2" "$3" "${4:-}" "${b:-A}" >"$P/.loop/current"
 }
 
-valid_item() { printf '%s' "$1" | grep -Eq '^A-[0-9]{1,4}$'; }
-valid_report() { printf '%s' "$1" | grep -Eq '^reports/[a-z0-9][a-z0-9._-]*\.md$'; }
+item_builder() {
+  local b
+  b=$(cur_get BUILDER)
+  case $b in A|B) printf '%s' "$b" ;; *) printf 'A' ;; esac
+}
+
+# Who builds the next item: worker A always (ROLES=fixed), or A and B by
+# turns (ROLES=alternate), counted over the items planned so far.
+next_builder() {
+  local n
+  if [ "$ROLES" = fixed ]; then printf 'A'; return; fi
+  n=0
+  if [ -f "$P/.loop/history.tsv" ]; then
+    n=$(awk -F'\t' '$2 == "planned"' "$P/.loop/history.tsv" | wc -l | tr -d ' ')
+  fi
+  if [ $((n % 2)) -eq 0 ]; then printf 'A'; else printf 'B'; fi
+}
+
+valid_item() { grep -Eq '^A-[0-9]{1,4}$' <<<"$1"; }
+valid_report() { grep -Eq '^reports/[a-z0-9][a-z0-9._-]*\.md$' <<<"$1"; }
+
+review_file() { printf 'reviews/%s-r%s-review.md' "$(lc "$1")" "$2"; }      # item round
+response_file() { printf 'reviews/%s-r%s-response.md' "$(lc "$1")" "$2"; }  # item round
 
 history_add() { # event item detail
   printf '%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M')" "$1" "$2" "$3" >>"$P/.loop/history.tsv"
@@ -102,6 +158,13 @@ closed_today() {
 closed_total() {
   [ -f "$P/.loop/history.tsv" ] || { echo 0; return; }
   awk -F'\t' '$2 == "closed"' "$P/.loop/history.tsv" | wc -l | tr -d ' '
+}
+
+failures() {
+  local n
+  n=$(cat "$P/.loop/failures" 2>/dev/null || echo 0)
+  case $n in ''|*[!0-9]*) n=0 ;; esac
+  printf '%s' "$n"
 }
 
 # ----------------------------------------------------------------- git ---
@@ -123,6 +186,15 @@ git_pull() {
 git_push() {
   has_remote || return 0
   (cd "$P" && git push -q) || log "git push failed (will retry next run)"
+}
+
+# Anything an agent changed in a step where it shouldn't have is set
+# aside in a git stash (kept, not lost).
+stash_stray_edits() { # step
+  if [ -n "$(cd "$P" && git status --porcelain)" ]; then
+    log "$1: the agent changed files it should only read; setting them aside with git stash."
+    (cd "$P" && git stash push -q -u -m "stray edits during $1 $(date '+%F %T')") || true
+  fi
 }
 
 # ---------------------------------------------------------------- lock ---
@@ -154,102 +226,82 @@ render() {
 }
 
 export_common_vars() {
-  export P_TODAY P_PROJECT P_MAX_ROUNDS P_MAX_DEPTH P_AUTONOMY P_REVIEW_MODEL P_AUTHOR_LABEL
+  export P_TODAY P_PROJECT P_MAX_ROUNDS P_MAX_DEPTH P_AUTONOMY P_ORCH_LABEL P_WORKER_A_LABEL P_WORKER_B_LABEL
   P_TODAY=$(today)
   P_PROJECT=$PNAME
   P_MAX_ROUNDS=$MAX_ROUNDS
   P_MAX_DEPTH=$MAX_DEPTH
   P_AUTONOMY=$AUTONOMY
-  P_REVIEW_MODEL=$REVIEW_MODEL
-  P_AUTHOR_LABEL=$AUTHOR_LABEL
+  P_ORCH_LABEL=$(agent_label "$ORCHESTRATOR")
+  P_WORKER_A_LABEL="$(agent_label "$WORKER_A") (worker A)"
+  P_WORKER_B_LABEL="$(agent_label "$WORKER_B") (worker B)"
 }
 
-embed() { # relative-path [max-bytes]
-  local f=$1 max=${2:-150000}
-  [ -f "$P/$f" ] || return 0
-  printf '\n===== FILE: %s =====\n' "$f"
-  head -c "$max" "$P/$f"
-  printf '\n===== END FILE: %s =====\n' "$f"
+step_vars() { # role-name agent
+  export P_STEP_ROLE P_AGENT_LABEL
+  P_STEP_ROLE=$1
+  P_AGENT_LABEL=$(agent_label "$2")
 }
 
-# -------------------------------------------------------------- agents ---
-
-# Claude Code, headless. The instructions arrive on stdin; edits are
-# auto-accepted inside the project folder; only the listed tools are
-# allowed (no shell), so Claude can read, write, edit and search the web.
-run_claude() { # step-name prompt-part...
-  local step=$1
-  shift
-  local out="$P/.loop/tmp/claude-$step.out" err="$P/.loop/tmp/claude-$step.err"
-  local args
-  args=(-p "Follow the instructions provided on stdin. Work only inside the current folder."
-        --permission-mode acceptEdits
-        --allowedTools "$CLAUDE_ALLOWED_TOOLS"
-        --max-turns "$AUTHOR_MAX_TURNS"
-        --output-format text)
-  if [ -n "$AUTHOR_MODEL" ]; then args+=(--model "$AUTHOR_MODEL"); fi
-  export_common_vars
-  log "Claude: $step"
-  if ! (cd "$P" && render "$@" | with_timeout "$AUTHOR_TIMEOUT_SEC" "$CLAUDE_BIN" "${args[@]}" >"$out" 2>"$err"); then
-    log "Claude step '$step' failed or timed out (see .loop/tmp/claude-$step.err)."
-    return 1
-  fi
+item_vars() { # sets builder/reviewer labels for the current item
+  local b
+  b=$(item_builder)
+  export P_BUILDER_LABEL P_REVIEWER_LABEL
+  P_BUILDER_LABEL=$(agent_label "$(worker_agent "$b")")
+  P_REVIEWER_LABEL=$(agent_label "$(worker_agent "$(other_role "$b")")")
 }
 
-# Gemini via Antigravity CLI, headless. The reviewer gets everything it
-# needs inside the prompt and is told not to touch files; any file it
-# changes anyway is set aside in a git stash.
-run_reviewer() { # prompt-file output-file
-  local promptfile=$1 outfile=$2
-  local raw="$P/.loop/tmp/review.raw" err="$P/.loop/tmp/review.err" prompt margs
-  : >"$raw"
-  : >"$err"
-  log "Reviewer ($REVIEW_MODEL): starting"
-  if [ -n "$REVIEW_CMD" ]; then
-    (cd "$P" && with_timeout "$REVIEW_TIMEOUT_SEC" bash -c "$REVIEW_CMD" <"$promptfile" >"$raw" 2>"$err") || true
+# ------------------------------------------------------------ run a step ---
+
+role_log() { # role message
+  printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$2" >>"$P/.loop/role-$1.log"
+}
+
+# run_step role agent mode tag what prompt-file [allowed-file...]
+# role: orchestrator | A | B (whose pane shows it); mode: read | write.
+# Agents that can't edit files unattended answer in file blocks, which
+# are applied here (only the allowed files).
+run_step() {
+  local role=$1 agent=$2 mode=$3 tag=$4 what=$5 pf=$6 secs out rc=0 label
+  shift 6
+  out="$P/.loop/tmp/$tag.out"
+  label=$(agent_label "$agent")
+  if [ "$mode" = read ]; then secs=$REVIEW_TIMEOUT_SEC; else secs=$STEP_TIMEOUT_SEC; fi
+  log "$label: $what"
+  role_log "$role" "$what ($label) ..."
+  rex_status working "$PNAME: $what ($label)"
+  git_commit "Before: $what" || true
+  if [ "$mode" = write ] && ! agent_writes_files "$agent"; then
+    export P_ALLOWED_FILES
+    P_ALLOWED_FILES=$(printf '%s, ' "$@" | sed 's/, $//')
+    { cat "$pf"; render _files-protocol; } >"$pf.full"
+    agent_exec "$agent" read "$pf.full" "$out" "$secs" || rc=1
+    if [ "$rc" -eq 0 ]; then
+      stash_stray_edits "$tag"
+      apply_file_blocks "$out" "$@" 2>"$P/.loop/tmp/$tag.applied" || rc=1
+      sed 's/^/    /' "$P/.loop/tmp/$tag.applied" >>"$P/.loop/role-$role.log"
+    fi
   else
-    prompt=$(cat "$promptfile")
-    margs=()
-    if [ -n "$REVIEW_MODEL_ARGS" ]; then read -r -a margs <<<"$REVIEW_MODEL_ARGS"; fi
-    (cd "$P" && with_timeout "$REVIEW_TIMEOUT_SEC" "$AGY_BIN" -p "$prompt" ${margs[@]+"${margs[@]}"} \
-       >"$raw" 2>"$err" </dev/null) || true
-    if ! has_text "$raw"; then
-      # Known agy issue: print mode can emit nothing when stdout is not a
-      # terminal. Retry once inside a pseudo-terminal.
-      log "Reviewer printed nothing; retrying inside a pseudo-terminal."
-      if is_macos; then
-        (cd "$P" && with_timeout "$REVIEW_TIMEOUT_SEC" script -q /dev/null "$AGY_BIN" -p "$prompt" \
-           ${margs[@]+"${margs[@]}"} >"$raw.tty" 2>>"$err" </dev/null) || true
-      else
-        (cd "$P" && with_timeout "$REVIEW_TIMEOUT_SEC" script -qec \
-           "$(printf '%q ' "$AGY_BIN" -p "$prompt" ${margs[@]+"${margs[@]}"})" /dev/null \
-           >"$raw.tty" 2>>"$err" </dev/null) || true
-      fi
-      strip_ansi <"$raw.tty" >"$raw" 2>/dev/null || true
+    agent_exec "$agent" "$mode" "$pf" "$out" "$secs" || rc=1
+    if [ "$mode" = read ]; then
+      has_text "$out" || rc=1
+      stash_stray_edits "$tag"
     fi
   fi
-  if ! has_text "$raw"; then
-    log "Reviewer returned nothing (see .loop/tmp/review.err)."
-    return 1
+  if [ "$rc" -eq 0 ]; then
+    role_log "$role" "$what: done"
+    # Show audits in the worker's pane; writing steps show which files changed.
+    if [ "$mode" = read ] && has_text "$out"; then
+      tail -n 25 "$out" | sed 's/^/    /' >>"$P/.loop/role-$role.log"
+    elif [ "$mode" = write ] && agent_writes_files "$agent"; then
+      (cd "$P" && git status --porcelain) | sed 's/^.../    changed /' >>"$P/.loop/role-$role.log"
+    fi
+  else
+    role_log "$role" "$what: FAILED (see .loop/tmp/$tag.out.err)"
+    tail -n 15 "$out.err" 2>/dev/null | sed 's/^/    /' >>"$P/.loop/role-$role.log" || true
+    log "$label: '$what' failed or timed out (see .loop/tmp/$tag.out.err)."
   fi
-  if [ -n "$(cd "$P" && git status --porcelain)" ]; then
-    log "Reviewer changed files it should only read; setting them aside with git stash."
-    (cd "$P" && git stash push -q -u -m "reviewer edits $(date '+%F %T')") || true
-  fi
-  {
-    printf '<!-- Reviewer: %s via %s | %s -->\n\n' "$REVIEW_MODEL" \
-      "$( [ -n "$REVIEW_CMD" ] && echo 'REVIEW_CMD' || echo 'Antigravity CLI')" "$(date '+%Y-%m-%d %H:%M')"
-    cat "$raw"
-  } >"$outfile"
-  log "Reviewer: done"
-}
-
-review_verdict() {
-  perl -ne 'if (/^\W*VERDICT\W*:?\W*(PASS|REVISE)\b/i) { $v = uc $1 } END { print defined $v ? $v : "" }' "$1"
-}
-
-review_mustfix() {
-  perl -ne 'if (/^\W*MUST[_ -]?FIX\W*:?\W*(\d+)/i) { $v = $1 } END { print defined $v ? $v : "" }' "$1"
+  return "$rc"
 }
 
 # ----------------------------------------------------------- decisions ---
@@ -261,6 +313,10 @@ open_decisions() {
     if (/^##\s+(.*)/ && !/^###/) { $open = ($1 =~ /^open/i) ? 1 : 0; next }
     if ($open && /^###\s+(D-\d+)\s*\[([A-Z-]+)\]\s*(.*)$/) { print "$1\t$2\t$3\n" }
   ' "$P/DECISIONS.md"
+}
+
+blocking_ids() {
+  open_decisions | awk -F'\t' '$2 == "BLOCKING" { printf "%s ", $1 }' | sed 's/ $//'
 }
 
 decision_answered() { # D-id
@@ -299,6 +355,11 @@ decisions_url() {
 
 flush_notifications() { # [force-digest]
   local force=${1:-} hour stamp blocking canwait ndone msg
+  if [ "$NOTIFY" != ntfy ]; then
+    : >"$P/.loop/urgent.txt"
+    : >"$P/.loop/digest.txt"
+    return 0
+  fi
   if has_text "$P/.loop/urgent.txt" && ! in_quiet_hours; then
     notify "$PNAME: needs you" high "warning" "$(cat "$P/.loop/urgent.txt")" "$(decisions_url)"
     : >"$P/.loop/urgent.txt"
@@ -331,9 +392,7 @@ $(cat "$P/.loop/digest.txt")"
 
 record_failure() { # step
   local n
-  n=$(cat "$P/.loop/failures" 2>/dev/null || echo 0)
-  case $n in ''|*[!0-9]*) n=0 ;; esac
-  n=$((n + 1))
+  n=$(( $(failures) + 1 ))
   printf '%s\n' "$n" >"$P/.loop/failures"
   history_add failed "$(cur_get ITEM)" "$1"
   if [ "$n" -ge 3 ]; then
@@ -386,12 +445,24 @@ park_current() { # decision-id
 
 plan_step() { # sets NEXT_NONE when there is nothing left to do
   NEXT_NONE=""
+  local pf="$P/.loop/tmp/plan.prompt" item report b
   rm -f "$P/.loop/tmp/next"
+  export_common_vars
+  step_vars "orchestrator (planning the next item)" "$ORCHESTRATOR"
   export P_PARKED
   P_PARKED=$(parked_list)
-  run_claude plan _rules plan || { record_failure plan; return 1; }
+  {
+    render _rules plan
+    if ! agent_writes_files "$ORCHESTRATOR"; then
+      printf '\n# Project files\n'
+      embed BRIEF.md; embed AGENDA.md; embed DECISIONS.md; embed SUMMARY.md
+      list_reports
+    fi
+  } >"$pf"
+  run_step orchestrator "$ORCHESTRATOR" write plan "planning the next item" "$pf" \
+    AGENDA.md DECISIONS.md .loop/tmp/next || { record_failure plan; return 1; }
   if ! has_text "$P/.loop/tmp/next"; then
-    log "Planner wrote no .loop/tmp/next"
+    log "The planner wrote no .loop/tmp/next"
     record_failure plan
     return 1
   fi
@@ -401,7 +472,6 @@ plan_step() { # sets NEXT_NONE when there is nothing left to do
     git_commit "Plan: nothing left ($NEXT_NONE)"
     return 0
   fi
-  local item report
   item=$(sed -n 's/^ITEM:[[:space:]]*//p' "$P/.loop/tmp/next" | head -n 1 | tr -d '\r[:space:]')
   report=$(sed -n 's/^REPORT:[[:space:]]*//p' "$P/.loop/tmp/next" | head -n 1 | tr -d '\r[:space:]')
   if ! valid_item "$item" || ! valid_report "$report"; then
@@ -409,39 +479,72 @@ plan_step() { # sets NEXT_NONE when there is nothing left to do
     record_failure plan
     return 1
   fi
-  cur_write "$item" "$report" 0
-  history_add planned "$item" "$report"
-  git_commit "Plan: next item $item"
+  b=$(next_builder)
+  cur_write "$item" "$report" 0 "" "$b"
+  history_add planned "$item" "$report builder=$b:$(worker_agent "$b")"
+  git_commit "Plan: next item $item (builder: $(agent_label "$(worker_agent "$b")"))"
 }
 
-author_step() { # sets AUTHOR_BLOCKED
+author_step() { # [direction] ; sets AUTHOR_BLOCKED
   AUTHOR_BLOCKED=""
-  local item report round next st
+  local item report round next st role agent label pf
+  local -a allowed
   item=$(cur_get ITEM)
   report=$(cur_get REPORT)
   round=$(cur_get ROUND)
   next=$((round + 1))
-  export P_ITEM P_REPORT P_ROUND P_LAST_REVIEW P_RESPONSE_FILE
+  role=$(item_builder)
+  agent=$(worker_agent "$role")
+  label=$(agent_label "$agent")
+  pf="$P/.loop/tmp/author.prompt"
+  export_common_vars
+  item_vars
+  step_vars "builder (worker $role) for $item" "$agent"
+  export P_ITEM P_REPORT P_ROUND P_LAST_REVIEW P_RESPONSE_FILE P_DIRECTION
   P_ITEM=$item
   P_REPORT=$report
   P_ROUND=$next
+  P_DIRECTION=${1:-"none"}
   rm -f "$P/.loop/tmp/author-status"
+  allowed=("$report" DECISIONS.md ASSUMPTIONS.md .loop/tmp/author-status)
   if [ "$round" -eq 0 ]; then
-    run_claude "author-r$next" _rules author-draft || { record_failure "author draft"; return 1; }
+    {
+      render _rules author-draft
+      if ! agent_writes_files "$agent"; then
+        printf '\n# Project files\n'
+        embed BRIEF.md; embed ASSUMPTIONS.md; embed AGENDA.md; embed DECISIONS.md; embed SUMMARY.md
+        list_reports
+        embed_sources 150000
+      fi
+    } >"$pf"
+    run_step "$role" "$agent" write "author-r$next" "$item r$next: drafting" "$pf" "${allowed[@]}" ||
+      { record_failure "author draft"; return 1; }
   else
-    P_LAST_REVIEW="reviews/$(lc "$item")-r$round-gemini.md"
-    P_RESPONSE_FILE="reviews/$(lc "$item")-r$round-claude-response.md"
-    run_claude "author-r$next" _rules author-revise || { record_failure "author revise"; return 1; }
+    P_LAST_REVIEW=$(review_file "$item" "$round")
+    P_RESPONSE_FILE=$(response_file "$item" "$round")
+    allowed+=("$P_RESPONSE_FILE")
+    {
+      render _rules author-revise
+      if ! agent_writes_files "$agent"; then
+        printf '\n# Project files\n'
+        embed BRIEF.md; embed ASSUMPTIONS.md; embed DECISIONS.md
+        embed "$report"
+        if [ "$round" -ge 2 ]; then embed "$(response_file "$item" $((round - 1)))"; fi
+        embed "$P_LAST_REVIEW"
+      fi
+    } >"$pf"
+    run_step "$role" "$agent" write "author-r$next" "$item r$next: revising after review" "$pf" "${allowed[@]}" ||
+      { record_failure "author revise"; return 1; }
   fi
   if [ ! -f "$P/$report" ]; then
-    log "Claude did not write $report"
+    log "$label did not write $report"
     record_failure "author (no report written)"
     return 1
   fi
   if [ "$round" -eq 0 ]; then
-    git_commit "$item r$next: Claude draft"
+    git_commit "$item r$next: $label draft"
   else
-    git_commit "$item r$next: Claude revision"
+    git_commit "$item r$next: $label revision"
   fi
   st=$(head -n 1 "$P/.loop/tmp/author-status" 2>/dev/null | tr -d '\r' || true)
   case $st in
@@ -453,15 +556,21 @@ author_step() { # sets AUTHOR_BLOCKED
 }
 
 do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
-  local item report round next reviewfile pfile
+  local item report round next reviewfile pfile role agent label
   item=$(cur_get ITEM)
   report=$(cur_get REPORT)
   round=$(cur_get ROUND)
-  [ -n "$item" ] || die "no current item (run /crosscheck or loop once first)"
+  [ -n "$item" ] || die "no current item (plan one first)"
   [ -f "$P/$report" ] || { log "Report $report is missing."; return 1; }
   next=$((round + 1))
-  reviewfile="reviews/$(lc "$item")-r$next-gemini.md"
-  pfile="$P/.loop/tmp/review-prompt.md"
+  role=$(other_role "$(item_builder)")
+  agent=$(worker_agent "$role")
+  label=$(agent_label "$agent")
+  reviewfile=$(review_file "$item" "$next")
+  pfile="$P/.loop/tmp/review.prompt"
+  export_common_vars
+  item_vars
+  step_vars "auditor (worker $role) for $item" "$agent"
   export P_ITEM P_REPORT P_ROUND P_ROUND_NOTE
   P_ITEM=$item
   P_REPORT=$report
@@ -471,7 +580,6 @@ do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
   else
     P_ROUND_NOTE="This is review round $next. Your previous review and the author's point-by-point response are included. Do not re-raise points the author accepted and fixed. If you still disagree with a point the author rejected, re-raise it once, with your evidence; otherwise drop it."
   fi
-  export_common_vars
   {
     render review
     printf '\n# Material to audit\n'
@@ -479,12 +587,17 @@ do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
     embed ASSUMPTIONS.md
     embed "$report"
     if [ "$round" -ge 1 ]; then
-      embed "reviews/$(lc "$item")-r$round-gemini.md"
-      embed "reviews/$(lc "$item")-r$round-claude-response.md"
+      embed "$(review_file "$item" "$round")"
+      embed "$(response_file "$item" "$round")"
     fi
   } >"$pfile"
-  git_commit "$item: before review r$next" || true
-  run_reviewer "$pfile" "$P/$reviewfile" || { record_failure "review"; return 1; }
+  run_step "$role" "$agent" read "review-r$next" "$item r$next: auditing" "$pfile" ||
+    { record_failure "review"; return 1; }
+  {
+    printf '<!-- Reviewer: %s (worker %s) | Author: %s | %s -->\n\n' "$label" "$role" \
+      "$P_BUILDER_LABEL" "$(date '+%Y-%m-%d %H:%M')"
+    cat "$P/.loop/tmp/review-r$next.out"
+  } >"$P/$reviewfile"
   LAST_VERDICT=$(review_verdict "$P/$reviewfile")
   LAST_MF=$(review_mustfix "$P/$reviewfile")
   : "${LAST_MF:=0}"
@@ -495,8 +608,16 @@ do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
   if [ "$LAST_VERDICT" = PASS ] && [ "$LAST_MF" -gt 0 ]; then LAST_VERDICT=REVISE; fi
   LAST_REVIEW=$reviewfile
   cur_write "$item" "$report" "$next" "$LAST_VERDICT"
-  history_add reviewed "$item" "r$next $LAST_VERDICT must-fix=$LAST_MF"
-  git_commit "$item r$next: $REVIEW_MODEL review - $LAST_VERDICT ($LAST_MF must-fix)"
+  history_add reviewed "$item" "r$next $LAST_VERDICT must-fix=$LAST_MF by $role:$agent"
+  git_commit "$item r$next: $label review - $LAST_VERDICT ($LAST_MF must-fix)"
+}
+
+review_verdict() {
+  perl -ne 'if (/^\W*VERDICT\W*:?\W*(PASS|REVISE)\b/i) { $v = uc $1 } END { print defined $v ? $v : "" }' "$1"
+}
+
+review_mustfix() {
+  perl -ne 'if (/^\W*MUST[_ -]?FIX\W*:?\W*(\d+)/i) { $v = $1 } END { print defined $v ? $v : "" }' "$1"
 }
 
 record_close() { # outcome
@@ -510,25 +631,52 @@ record_close() { # outcome
 }
 
 close_step() { # outcome
-  local item round
+  local item round report pf
   item=$(cur_get ITEM)
   round=$(cur_get ROUND)
+  report=$(cur_get REPORT)
+  pf="$P/.loop/tmp/close.prompt"
+  export_common_vars
+  item_vars
+  step_vars "orchestrator (closing $item)" "$ORCHESTRATOR"
   export P_ITEM P_REPORT P_ROUND P_OUTCOME P_LAST_REVIEW
   P_ITEM=$item
-  P_REPORT=$(cur_get REPORT)
+  P_REPORT=$report
   P_ROUND=$round
   P_OUTCOME=$1
-  P_LAST_REVIEW="reviews/$(lc "$item")-r$round-gemini.md"
-  run_claude close _rules close || { record_failure close; return 1; }
+  P_LAST_REVIEW=$(review_file "$item" "$round")
+  {
+    render _rules close
+    if ! agent_writes_files "$ORCHESTRATOR"; then
+      printf '\n# Project files\n'
+      embed BRIEF.md; embed AGENDA.md; embed DECISIONS.md
+      embed "$report"
+      embed "$P_LAST_REVIEW"
+    fi
+  } >"$pf"
+  run_step orchestrator "$ORCHESTRATOR" write close "$item: closing" "$pf" \
+    "$report" AGENDA.md DECISIONS.md CHANGELOG.md || { record_failure close; return 1; }
   record_close "$1"
 }
 
 summary_step() { # normal|final ; sets CONVERGED
   CONVERGED=""
+  local pf="$P/.loop/tmp/summary.prompt"
+  export_common_vars
+  step_vars "orchestrator (updating the summary)" "$ORCHESTRATOR"
   export P_SUMMARY_MODE
   P_SUMMARY_MODE=$1
   rm -f "$P/.loop/tmp/summary-status"
-  run_claude "summary-$1" _rules summary || { record_failure summary; return 1; }
+  {
+    render _rules summary
+    if ! agent_writes_files "$ORCHESTRATOR"; then
+      printf '\n# Project files\n'
+      embed BRIEF.md; embed ASSUMPTIONS.md; embed AGENDA.md; embed DECISIONS.md; embed SUMMARY.md
+      embed_reports 250000
+    fi
+  } >"$pf"
+  run_step orchestrator "$ORCHESTRATOR" write "summary-$1" "updating the summary" "$pf" \
+    SUMMARY.md DECISIONS.md .loop/tmp/summary-status || { record_failure summary; return 1; }
   if grep -qi 'CONVERGED:[[:space:]]*yes' "$P/.loop/tmp/summary-status" 2>/dev/null; then CONVERGED=yes; fi
   git_commit "Summary updated ($1)"
 }
@@ -591,13 +739,13 @@ run_cycle() {
 
 # --------------------------------------------------------------- launchd ---
 
-agent_label() { printf 'com.ailoop.%s' "$(slugify "$PNAME")"; }
-agent_plist() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$(agent_label)"; }
+agent_label_launchd() { printf 'com.ailoop.%s' "$(slugify "$PNAME")"; }
+agent_plist() { printf '%s/Library/LaunchAgents/%s.plist' "$HOME" "$(agent_label_launchd)"; }
 
 start_agent() {
-  is_macos || die "unattended runs use launchd (macOS). Elsewhere, have cron run: $KIT_HOME/bin/loop tick \"$P\""
+  is_macos || die "HEARTBEAT=launchd needs macOS. Elsewhere, run 'loop run $PNAME' in a terminal you keep open, or have cron run: $KIT_HOME/bin/loop tick \"$P\""
   local label plist uid
-  label=$(agent_label)
+  label=$(agent_label_launchd)
   plist=$(agent_plist)
   uid=$(id -u)
   mkdir -p "$HOME/Library/LaunchAgents"
@@ -632,12 +780,94 @@ EOF
 
 stop_agent() {
   is_macos || return 0
-  launchctl bootout "gui/$(id -u)/$(agent_label)" >/dev/null 2>&1 || true
+  [ -f "$(agent_plist)" ] || return 0
+  launchctl bootout "gui/$(id -u)/$(agent_label_launchd)" >/dev/null 2>&1 || true
 }
 
-agent_running() {
+launchd_running() {
   is_macos || return 1
-  launchctl print "gui/$(id -u)/$(agent_label)" >/dev/null 2>&1
+  launchctl print "gui/$(id -u)/$(agent_label_launchd)" >/dev/null 2>&1
+}
+
+# ------------------------------------------------------------- heartbeat ---
+
+heartbeat_running() {
+  local pid
+  pid=$(cat "$P/.loop/run.pid" 2>/dev/null || true)
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+# Print the project's state to the heartbeat pane and report it to Rex,
+# whenever it changes.
+heartbeat_report() { # next-due-epoch
+  local st nb ids state kind="" msg line
+  st=$(get_status)
+  case $st in
+    signoff) state="done"; msg="Ready for sign-off: read SUMMARY.md, then: loop signoff $PNAME" ;;
+    dormant) state="done"; msg="Signed off." ;;
+    draft) state=idle; msg="Brief not approved yet: finish the intake in the orchestrator pane." ;;
+    approved) state=idle; msg="Approved but not running. Start it with: loop start $PNAME" ;;
+    paused)
+      if [ "$(failures)" -ge 3 ]; then
+        state=error; msg="Paused after $(failures) failed runs. See .loop/loop.log, then: loop start $PNAME"
+      else
+        state=idle; msg="Paused. Resume with: loop start $PNAME"
+      fi
+      ;;
+    active)
+      state=idle
+      if [ "$(closed_today)" -ge "$MAX_ITEMS_PER_DAY" ]; then
+        msg="Daily limit reached ($MAX_ITEMS_PER_DAY items); next run at $(clock_at "$1")"
+      else
+        msg="Next run at $(clock_at "$1")"
+      fi
+      ;;
+    *) state=idle; msg="Status: $st" ;;
+  esac
+  case $st in
+    active|paused|approved)
+      ids=$(blocking_ids)
+      if [ -n "$ids" ]; then
+        nb=$(open_decisions | awk -F'\t' '$2 == "BLOCKING"' | wc -l | tr -d ' ')
+        state=blocked
+        kind=question
+        msg="$nb question(s) for you ($ids). Answer in the orchestrator pane or in DECISIONS.md."
+      fi
+      ;;
+  esac
+  line="$state|$msg"
+  if [ "$line" != "${HB_LAST:-}" ]; then
+    HB_LAST=$line
+    printf '[%s] %s\n' "$(date '+%H:%M')" "$msg"
+    rex_status "$state" "$msg" "$kind"
+  fi
+}
+
+cmd_run() {
+  resolve_project "${1:-.}"
+  if heartbeat_running; then die "a heartbeat is already running for $PNAME (pid $(cat "$P/.loop/run.pid"))"; fi
+  echo $$ >"$P/.loop/run.pid"
+  trap 'rm -f "$P/.loop/run.pid"; rex_status clear' EXIT
+  trap 'exit 0' INT TERM
+  local due=0 ticks=0 now poll=${LOOP_RUN_POLL_SEC:-15}
+  HB_LAST=""
+  echo "Heartbeat for $PNAME: runs every $TICK_MINUTES minutes while the project is active. Ctrl-C stops it."
+  while :; do
+    load_settings
+    now=$(date +%s)
+    if [ "$(get_status)" = active ] && { [ "$now" -ge "$due" ] || [ -f "$P/.loop/wake" ]; }; then
+      rm -f "$P/.loop/wake"
+      HB_LAST=""
+      "$KIT_HOME/bin/loop" tick "$P" || true
+      ticks=$((ticks + 1))
+      load_settings
+      due=$(( $(date +%s) + TICK_MINUTES * 60 ))
+    fi
+    rm -f "$P/.loop/wake"
+    heartbeat_report "$due"
+    if [ -n "${LOOP_RUN_MAX_TICKS:-}" ] && [ "$ticks" -ge "$LOOP_RUN_MAX_TICKS" ]; then break; fi
+    sleep "$poll"
+  done
 }
 
 # ------------------------------------------------------------ commands ---
@@ -674,7 +904,7 @@ cmd_once() {
   st=$(get_status)
   case $st in
     approved|active|paused) ;;
-    draft) die "the brief isn't approved yet. Run /intake in Claude Code, then: loop approve" ;;
+    draft) die "the brief isn't approved yet. Finish the intake with the orchestrator, then: loop approve" ;;
     *) die "status is '$st'. Use: loop reopen $PNAME" ;;
   esac
   acquire_lock || exit 1
@@ -690,23 +920,30 @@ cmd_once() {
 }
 
 cmd_status_inner() {
-  local item ob oc
+  local item ob oc hb b
   item=$(cur_get ITEM)
   ob=$(open_decisions | awk -F'\t' '$2 == "BLOCKING"' | wc -l | tr -d ' ')
   oc=$(open_decisions | awk -F'\t' '$2 != "BLOCKING"' | wc -l | tr -d ' ')
-  printf '\nProject:   %s\nFolder:    %s\nStatus:    %s%s\n' "$PNAME" "$P" "$(get_status)" \
-    "$(agent_running && echo ' (unattended runs scheduled)' || true)"
-  printf 'Autonomy:  %s | rounds/item: %s | items/day: %s | max depth: %s\n' \
-    "$AUTONOMY" "$MAX_ROUNDS" "$MAX_ITEMS_PER_DAY" "$MAX_DEPTH"
+  if heartbeat_running; then hb="running (pid $(cat "$P/.loop/run.pid"))"
+  elif launchd_running; then hb="launchd (every $TICK_MINUTES min)"
+  else hb="not running"; fi
+  printf '\nProject:   %s\nFolder:    %s\nStatus:    %s | heartbeat: %s\n' "$PNAME" "$P" "$(get_status)" "$hb"
+  printf 'Team:      orchestrator %s | worker A %s | worker B %s | roles: %s\n' \
+    "$(agent_label "$ORCHESTRATOR")" "$(agent_label "$WORKER_A")" "$(agent_label "$WORKER_B")" "$ROLES"
+  printf 'Limits:    autonomy %s | rounds/item %s | items/day %s | max depth %s | every %s min\n' \
+    "$AUTONOMY" "$MAX_ROUNDS" "$MAX_ITEMS_PER_DAY" "$MAX_DEPTH" "$TICK_MINUTES"
   if [ -n "$item" ]; then
-    printf 'Current:   %s -> %s (reviews done: %s)\n' "$item" "$(cur_get REPORT)" "$(cur_get ROUND)"
+    b=$(item_builder)
+    printf 'Current:   %s -> %s (reviews done: %s) | writes: %s | audits: %s\n' "$item" "$(cur_get REPORT)" \
+      "$(cur_get ROUND)" "$(agent_label "$(worker_agent "$b")") ($b)" \
+      "$(agent_label "$(worker_agent "$(other_role "$b")")") ($(other_role "$b"))"
   else
     printf 'Current:   none\n'
   fi
   printf 'Parked:   %s\n' "$(parked_list)"
   printf 'Done:      %s total, %s today\n' "$(closed_total)" "$(closed_today)"
   printf 'Questions: %s blocking, %s can wait (DECISIONS.md)\n' "$ob" "$oc"
-  if [ -f "$P/.loop/history.tsv" ]; then
+  if [ -f "$P/.loop/history.tsv" ] && [ -s "$P/.loop/history.tsv" ]; then
     printf '\nRecent:\n'
     tail -n 6 "$P/.loop/history.tsv" | sed 's/^/  /'
   fi
@@ -730,23 +967,64 @@ cmd_start() {
   st=$(get_status)
   case $st in
     approved|active|paused) ;;
-    draft) die "the brief isn't approved yet. Run /intake in Claude Code first." ;;
+    draft) die "the brief isn't approved yet. Finish the intake with the orchestrator first." ;;
     *) die "status is '$st'. Use: loop reopen $PNAME" ;;
   esac
   reset_failures
   set_status active
-  git_commit "Unattended runs started"
-  start_agent
-  echo "Started $PNAME: a run every $TICK_MINUTES minutes (the first one starts now)."
+  git_commit "Runs started"
+  case $HEARTBEAT in
+    launchd)
+      start_agent
+      echo "Started $PNAME with launchd: a run every $TICK_MINUTES minutes (the first one starts now)."
+      ;;
+    rex)
+      if heartbeat_running; then
+        touch "$P/.loop/wake"
+        echo "Resumed $PNAME: its heartbeat in Rex picks this up within a few seconds."
+      elif rex_available; then
+        rex_open_session || die "Rex couldn't open the session. Run 'loop run $PNAME' in a terminal you keep open instead."
+      else
+        echo "Rex ('$REX_BIN') isn't installed or isn't on PATH."
+        echo "Run the heartbeat in a terminal you keep open:  loop run $PNAME"
+        echo "or switch to launchd:  loop config HEARTBEAT=launchd  then  loop start $PNAME"
+        return 1
+      fi
+      ;;
+    *)
+      if heartbeat_running; then
+        touch "$P/.loop/wake"
+        echo "Resumed $PNAME: its heartbeat picks this up within a few seconds."
+      else
+        echo "Running the heartbeat in this terminal. Keep it open; Ctrl-C stops it."
+        cmd_run "$P"
+      fi
+      ;;
+  esac
   echo "Logs: $P/.loop/loop.log"
+}
+
+cmd_open() {
+  resolve_project "${1:-.}"
+  rex_available || die "Rex ('$REX_BIN') isn't installed or isn't on PATH."
+  rex_open_session || die "Rex couldn't open the session."
 }
 
 cmd_stop() {
   resolve_project "${1:-.}"
   stop_agent
   if [ "$(get_status)" = active ]; then set_status paused; fi
-  git_commit "Unattended runs stopped"
-  echo "Stopped unattended runs for $PNAME."
+  git_commit "Runs paused"
+  touch "$P/.loop/wake"
+  echo "Paused $PNAME. A running item finishes its current step first."
+  if heartbeat_running; then echo "The heartbeat keeps running and waits; 'loop start $PNAME' resumes. Ctrl-C in its pane ends it."; fi
+}
+
+cmd_nudge() {
+  resolve_project "${1:-.}"
+  touch "$P/.loop/wake"
+  if heartbeat_running; then echo "Nudged: the heartbeat runs within a few seconds."
+  else echo "No heartbeat is running for $PNAME (start one with: loop start $PNAME)."; fi
 }
 
 cmd_approve() {
@@ -757,7 +1035,7 @@ cmd_approve() {
     *) die "status is '$(get_status)'; approve only applies to a new brief" ;;
   esac
   git_commit "Brief approved"
-  echo "Approved. Next: /crosscheck in Claude Code for a supervised round, or: loop start $PNAME"
+  echo "Approved. Next: a supervised item (crosscheck playbook), or: loop start $PNAME"
 }
 
 cmd_reopen() {
@@ -767,16 +1045,46 @@ cmd_reopen() {
   echo "Reopened. Add questions to AGENDA.md (Queue) or change ASSUMPTIONS.md, then: loop start $PNAME"
 }
 
+cmd_build() {
+  local proj=. note="" a
+  while [ $# -gt 0 ]; do
+    a=$1
+    case $a in
+      --note) note=${2:-}; shift 2 ;;
+      *) proj=$a; shift ;;
+    esac
+  done
+  resolve_project "$proj"
+  [ -n "$(cur_get ITEM)" ] || die "no current item (loop set-current first)"
+  [ "$(cur_get ROUND)" -lt "$MAX_ROUNDS" ] || die "the round limit ($MAX_ROUNDS) is reached; close the item"
+  author_step "$note" || die "the builder step failed; see $P/.loop/loop.log"
+  printf 'BUILDER=%s (%s)\nREPORT=%s\nAUTHOR_STATUS=%s\n' "$(item_builder)" \
+    "$(agent_label "$(worker_agent "$(item_builder)")")" "$(cur_get REPORT)" "${AUTHOR_BLOCKED:+BLOCKED $AUTHOR_BLOCKED}"
+}
+
 cmd_review() {
   resolve_project "${1:-.}"
   do_review || die "review failed; see $P/.loop/loop.log"
-  printf 'VERDICT=%s\nMUST_FIX=%s\nREVIEW=%s\nROUND=%s\n' "$LAST_VERDICT" "$LAST_MF" "$LAST_REVIEW" "$(cur_get ROUND)"
+  printf 'REVIEWER=%s\nVERDICT=%s\nMUST_FIX=%s\nREVIEW=%s\nROUND=%s\n' \
+    "$(agent_label "$(worker_agent "$(other_role "$(item_builder)")")")" \
+    "$LAST_VERDICT" "$LAST_MF" "$LAST_REVIEW" "$(cur_get ROUND)"
+}
+
+# The intake audit goes to a worker that isn't the orchestrator (which
+# drafted the setup), if there is one.
+intake_reviewer_role() {
+  if [ "$WORKER_B" != "$ORCHESTRATOR" ]; then printf 'B'
+  elif [ "$WORKER_A" != "$ORCHESTRATOR" ]; then printf 'A'
+  else printf 'B'; fi
 }
 
 cmd_review_intake() {
   resolve_project "${1:-.}"
-  local pfile="$P/.loop/tmp/intake-review-prompt.md" f rel total=0 size
+  local pfile="$P/.loop/tmp/intake-review.prompt" role agent
+  role=$(intake_reviewer_role)
+  agent=$(worker_agent "$role")
   export_common_vars
+  step_vars "auditor of the project setup" "$agent"
   {
     render intake-review
     printf '\n# Material to audit\n'
@@ -784,43 +1092,40 @@ cmd_review_intake() {
     embed ASSUMPTIONS.md
     embed AGENDA.md
     embed DECISIONS.md
-    printf '\n# Source files (text files excerpted, others listed by name)\n'
-    (cd "$P" && find sources -type f ! -name '.gitkeep' ! -name '.DS_Store' 2>/dev/null | LC_ALL=C sort) |
-    while IFS= read -r rel; do
-      case $(lc "$rel") in
-        *.md|*.txt|*.csv|*.tsv|*.json)
-          size=$(wc -c <"$P/$rel" | tr -d ' ')
-          if [ "$total" -lt 250000 ]; then
-            embed "$rel" 40000
-            total=$((total + (size < 40000 ? size : 40000)))
-          else
-            printf -- '- %s (not excerpted: size limit reached)\n' "$rel"
-          fi
-          ;;
-        *) printf -- '- %s (binary or office file; not excerpted)\n' "$rel" ;;
-      esac
-    done
+    embed_sources 250000
   } >"$pfile"
-  git_commit "Intake: before Gemini review" || true
-  run_reviewer "$pfile" "$P/reviews/intake-gemini.md" || die "intake review failed; see $P/.loop/tmp/review.err"
-  git_commit "Intake: $REVIEW_MODEL review"
-  printf 'VERDICT=%s\nMUST_FIX=%s\nREVIEW=reviews/intake-gemini.md\n' \
-    "$(review_verdict "$P/reviews/intake-gemini.md")" "$(review_mustfix "$P/reviews/intake-gemini.md")"
+  run_step "$role" "$agent" read intake-review "intake: auditing the setup" "$pfile" ||
+    die "intake review failed; see $P/.loop/tmp/intake-review.out.err"
+  {
+    printf '<!-- Reviewer: %s (worker %s) | %s -->\n\n' "$(agent_label "$agent")" "$role" "$(date '+%Y-%m-%d %H:%M')"
+    cat "$P/.loop/tmp/intake-review.out"
+  } >"$P/reviews/intake-review.md"
+  git_commit "Intake: $(agent_label "$agent") review"
+  printf 'REVIEWER=%s\nVERDICT=%s\nMUST_FIX=%s\nREVIEW=reviews/intake-review.md\n' "$(agent_label "$agent")" \
+    "$(review_verdict "$P/reviews/intake-review.md")" "$(review_mustfix "$P/reviews/intake-review.md")"
 }
 
 cmd_set_current() {
-  local proj=. item report
-  if [ $# -ge 3 ]; then proj=$1; shift; fi
-  item=${1:-}
-  report=${2:-}
+  local builder="" a proj=. item report n=0 p1="" p2="" p3=""
+  while [ $# -gt 0 ]; do
+    a=$1
+    case $a in
+      --builder) builder=${2:-}; shift 2 ;;
+      *) n=$((n + 1)); case $n in 1) p1=$a ;; 2) p2=$a ;; 3) p3=$a ;; esac; shift ;;
+    esac
+  done
+  if [ "$n" -ge 3 ]; then proj=$p1; item=$p2; report=$p3
+  else item=$p1; report=$p2; fi
   resolve_project "$proj"
   valid_item "$item" || die "ITEM must look like A-012"
   valid_report "$report" || die "REPORT must look like reports/a-012-short-slug.md"
   [ -z "$(cur_get ITEM)" ] || die "item $(cur_get ITEM) is already in progress"
-  cur_write "$item" "$report" 0
-  history_add planned "$item" "$report (supervised)"
+  case $builder in A|B) ;; '') builder=$(next_builder) ;; *) die "--builder must be A or B" ;; esac
+  cur_write "$item" "$report" 0 "" "$builder"
+  history_add planned "$item" "$report builder=$builder:$(worker_agent "$builder") (supervised)"
   git_commit "Plan: next item $item (supervised)"
   echo "Current item: $item -> $report"
+  echo "Writes: $(agent_label "$(worker_agent "$builder")") (worker $builder) | audits: $(agent_label "$(worker_agent "$(other_role "$builder")")") (worker $(other_role "$builder"))"
 }
 
 cmd_finish_item() {
@@ -846,12 +1151,14 @@ cmd_commit() {
 
 cmd_digest() {
   resolve_project "${1:-.}"
+  [ "$NOTIFY" = ntfy ] || die "phone notifications are off (NOTIFY=$NOTIFY). Turn them on with: loop config NOTIFY=ntfy"
   notify_new_decisions
   flush_notifications force
 }
 
 cmd_notify_test() {
   [ -n "$NTFY_TOPIC" ] || die "NTFY_TOPIC is empty in $KIT_HOME/config/kit.env"
+  [ "$NOTIFY" = ntfy ] || die "phone notifications are off (NOTIFY=$NOTIFY). Turn them on with: loop config NOTIFY=ntfy"
   P="" notify "ai-loop-kit" default "white_check_mark" "Test notification. If you see this, the loop can reach your phone."
   echo "Sent to topic $NTFY_TOPIC on $NTFY_SERVER."
 }
@@ -863,8 +1170,8 @@ cmd_signoff() {
   [ "$st" = signoff ] || [ "${2:-}" = "--force" ] ||
     die "status is '$st', not 'signoff'. Add --force to sign off anyway."
   stop_agent
-  if [ -n "$DRIVE_EXPORT_DIR" ] && [ -d "$DRIVE_EXPORT_DIR" ]; then
-    dest="$DRIVE_EXPORT_DIR/$PNAME"
+  if [ -n "$EXPORT_DIR" ] && [ -d "$EXPORT_DIR" ]; then
+    dest="$EXPORT_DIR/$PNAME"
     mkdir -p "$dest"
     cp "$P/SUMMARY.md" "$dest/$PNAME - Final summary.md"
     if [ -d "$P/outputs" ]; then
@@ -872,13 +1179,137 @@ cmd_signoff() {
     fi
     echo "Copied the final summary and outputs/ to: $dest"
   else
-    echo "DRIVE_EXPORT_DIR isn't set (or doesn't exist), so nothing was copied to Drive."
+    echo "EXPORT_DIR isn't set (or doesn't exist), so nothing was copied (set it with: loop config EXPORT_DIR=/path)."
   fi
   set_status dormant
   history_add dormant "-" "signed off"
   git_commit "Signed off"
   git_push
+  touch "$P/.loop/wake"
   echo "$PNAME is signed off and dormant. To continue later: loop reopen $PNAME"
+}
+
+# --------------------------------------------------------------- settings ---
+
+# loop set [project] KEY=value... : project.env, validated.
+cmd_set() {
+  local proj=. kv key val changed=""
+  if [ $# -gt 0 ]; then case $1 in *=*) ;; *) proj=$1; shift ;; esac; fi
+  [ $# -gt 0 ] || die "usage: loop set [project] KEY=value ..."
+  resolve_project "$proj"
+  for kv in "$@"; do
+    key=${kv%%=*}
+    val=${kv#*=}
+    case $key in
+      ORCHESTRATOR|WORKER_A|WORKER_B)
+        agent_valid "$val" || die "$key must be one of: $AGENTS_KNOWN" ;;
+      ROLES) case $val in alternate|fixed) ;; *) die "ROLES must be alternate or fixed" ;; esac ;;
+      AUTONOMY) case $val in propose|scoped|open) ;; *) die "AUTONOMY must be propose, scoped or open" ;; esac ;;
+      MAX_ROUNDS|MAX_ITEMS_PER_DAY|MAX_DEPTH|SUMMARY_EVERY|TICK_MINUTES)
+        case $val in ''|*[!0-9]*) die "$key must be a whole number" ;; esac ;;
+      *) die "unknown project setting '$key'" ;;
+    esac
+    kv_set "$P/project.env" "$key" "$val"
+    changed="$changed $key=$val"
+  done
+  git_commit "Settings:$changed"
+  touch "$P/.loop/wake"
+  echo "Updated $PNAME:$changed"
+}
+
+kit_setting_valid() { # key value
+  case $2 in *'"'*|*'$'*|*'`'*|*'\'*) return 1 ;; esac
+  case $2 in *"
+"*) return 1 ;; esac
+  case $1 in
+    HEARTBEAT) case $2 in rex|launchd|terminal) ;; *) return 1 ;; esac ;;
+    NOTIFY) case $2 in none|ntfy) ;; *) return 1 ;; esac ;;
+    NTFY_DETAIL) case $2 in titles|counts) ;; *) return 1 ;; esac ;;
+    DEFAULT_ORCHESTRATOR) agent_valid "$2" || return 1 ;;
+    DEFAULT_WORKERS)
+      if ! agent_valid "${2%%,*}" || ! agent_valid "${2#*,}"; then return 1; fi ;;
+    SETUP_DONE) case $2 in 0|1) ;; *) return 1 ;; esac ;;
+    QUIET_START|QUIET_END|GITHUB_AUTO_CREATE|STEP_TIMEOUT_SEC|REVIEW_TIMEOUT_SEC|CLAUDE_MAX_TURNS)
+      case $2 in ''|*[!0-9]*) return 1 ;; esac ;;
+    PROJECTS_DIR|EXPORT_DIR|CLAUDE_MODEL|CODEX_MODEL|AGY_MODEL_ARGS|AGY_EXTRA_ARGS|CODEX_EXTRA_ARGS|\
+    CLAUDE_LABEL|CODEX_LABEL|AGY_LABEL|NTFY_TOPIC|NTFY_SERVER|DIGEST_HOURS|GITHUB_OWNER|\
+    CLAUDE_BIN|CODEX_BIN|AGY_BIN|REX_BIN) ;;
+    *) return 2 ;;
+  esac
+}
+
+# loop config [KEY=value...] : show or change config/kit.env, validated.
+cmd_config() {
+  local cfg="$KIT_HOME/config/kit.env" kv key val rc
+  if [ $# -eq 0 ]; then
+    printf 'Settings file: %s%s\n' "$KIT_CONFIG" "$( [ -f "$cfg" ] || echo ' (no kit.env yet: run ./install.sh)')"
+    printf 'HEARTBEAT=%s\nNOTIFY=%s\nPROJECTS_DIR=%s\nEXPORT_DIR=%s\nDEFAULT_ORCHESTRATOR=%s\nDEFAULT_WORKERS=%s\n' \
+      "$HEARTBEAT" "$NOTIFY" "$PROJECTS_DIR" "$EXPORT_DIR" "$DEFAULT_ORCHESTRATOR" "$DEFAULT_WORKERS"
+    printf 'CLAUDE_MODEL=%s\nCODEX_MODEL=%s\nAGY_MODEL_ARGS=%s\nAGY_LABEL=%s\nSETUP_DONE=%s\n' \
+      "$CLAUDE_MODEL" "$CODEX_MODEL" "$AGY_MODEL_ARGS" "$AGY_LABEL" "${SETUP_DONE:-0}"
+    return 0
+  fi
+  [ -f "$cfg" ] || cp "$KIT_HOME/config/kit.env.example" "$cfg"
+  for kv in "$@"; do
+    case $kv in *=*) ;; *) die "expected KEY=value, got '$kv'" ;; esac
+    key=${kv%%=*}
+    val=${kv#*=}
+    rc=0
+    kit_setting_valid "$key" "$val" || rc=$?
+    if [ "$rc" -eq 2 ]; then die "unknown kit setting '$key'"; fi
+    if [ "$rc" -ne 0 ]; then die "invalid value for $key: '$val'"; fi
+    kv_set "$cfg" "$key" "$val" '"'
+    echo "Set $key=\"$val\" in config/kit.env"
+  done
+}
+
+cmd_doctor() {
+  local a v n=0 p
+  printf 'Kit folder:   %s\n' "$KIT_HOME"
+  if in_cloud_folder "$KIT_HOME"; then
+    printf '              WARN: inside a cloud-synced folder. Fine for reading; for running, a local clone\n'
+    printf '              (e.g. ~/ai-projects/ai-loop-kit) avoids git/sync conflicts.\n'
+  fi
+  if [ -f "$KIT_HOME/config/kit.env" ]; then printf 'Settings:     config/kit.env\n'
+  else printf 'Settings:     MISSING (run ./install.sh)\n'; fi
+  p=$(command -v loop 2>/dev/null || true)
+  if [ -z "$p" ] && [ -e "$HOME/.local/bin/loop" ]; then
+    printf 'loop command: installed in ~/.local/bin, which is not on PATH (use bin/loop, or add it to PATH)\n'
+  elif [ -z "$p" ]; then printf 'loop command: not on PATH (run ./install.sh)\n'
+  else
+    if [ "$(cd -P "$(dirname "$p")" && pwd)/$(basename "$p")" = "$KIT_HOME/bin/loop" ] ||
+       [ "$(readlink "$p" 2>/dev/null || true)" = "$KIT_HOME/bin/loop" ]; then
+      printf 'loop command: %s (this kit)\n' "$p"
+    else
+      printf 'loop command: %s (WARN: points to a different copy of the kit)\n' "$p"
+    fi
+  fi
+  printf 'Agents:\n'
+  for a in $AGENTS_KNOWN; do
+    if agent_installed "$a"; then
+      v=$(with_timeout 10 "$(agent_bin "$a")" --version </dev/null 2>/dev/null | head -n 1 || true)
+      printf '  %-7s ok      %s  %s\n' "$a" "$(agent_label "$a")" "$v"
+      n=$((n + 1))
+    else
+      printf '  %-7s missing (%s not found)\n' "$a" "$(agent_bin "$a")"
+    fi
+  done
+  if agent_installed agy && [ -n "$AGY_EXTRA_ARGS" ] && [ -z "$AGY_CMD" ]; then
+    case "$AGY_EXTRA_ARGS" in
+      *print-timeout*)
+        if ! with_timeout 10 "$AGY_BIN" --help </dev/null 2>&1 | grep 'print-timeout' >/dev/null; then
+          printf '  WARN: this agy doesn'"'"'t list --print-timeout; remove it from AGY_EXTRA_ARGS (loop config AGY_EXTRA_ARGS=)\n'
+        fi ;;
+    esac
+  fi
+  if rex_available; then printf 'Rex:          ok (%s)\n' "$(command -v "$REX_BIN")"
+  else printf 'Rex:          not found (needed for HEARTBEAT=rex)\n'; fi
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then printf 'GitHub CLI:   signed in\n'
+  else printf 'GitHub CLI:   not signed in (projects stay local)\n'; fi
+  printf 'Heartbeat:    %s | Notify: %s | Projects: %s\n' "$HEARTBEAT" "$NOTIFY" "$PROJECTS_DIR"
+  printf 'Export:       %s\n' "${EXPORT_DIR:-(not set)}"
+  printf 'Defaults:     orchestrator %s | workers %s\n' "$DEFAULT_ORCHESTRATOR" "$DEFAULT_WORKERS"
+  if [ "$n" -eq 0 ]; then printf '\nNo agent CLI found: install at least one of claude, codex, agy.\n'; fi
 }
 
 # ----------------------------------------------------------------- main ---
@@ -887,13 +1318,17 @@ cmd=${1:-help}
 [ $# -gt 0 ] && shift
 case $cmd in
   tick) cmd_tick "$@" ;;
+  run) cmd_run "$@" ;;
   once) cmd_once "$@" ;;
   status) cmd_status "$@" ;;
   list) cmd_list ;;
   start) cmd_start "$@" ;;
   stop) cmd_stop "$@" ;;
+  open) cmd_open "$@" ;;
+  nudge) cmd_nudge "$@" ;;
   approve) cmd_approve "$@" ;;
   reopen) cmd_reopen "$@" ;;
+  build) cmd_build "$@" ;;
   review) cmd_review "$@" ;;
   review-intake) cmd_review_intake "$@" ;;
   set-current) cmd_set_current "$@" ;;
@@ -902,6 +1337,9 @@ case $cmd in
   digest) cmd_digest "$@" ;;
   notify-test) cmd_notify_test ;;
   signoff) cmd_signoff "$@" ;;
+  set) cmd_set "$@" ;;
+  config) cmd_config "$@" ;;
+  doctor) cmd_doctor ;;
   help|-h|--help) usage ;;
   *) usage; exit 1 ;;
 esac

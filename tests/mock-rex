@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for the Rex CLI: records its arguments; `rex ls` lists nothing.
+printf '%s\n' "$*" >>"${MOCK_LOG_DIR:-/tmp}/rex.log"
+exit 0

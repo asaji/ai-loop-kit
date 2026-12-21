@@ -12,3 +12,5 @@
 outputs/*
 !outputs/.gitkeep
 !outputs/*.md
+.loop/run.pid
+.loop/wake

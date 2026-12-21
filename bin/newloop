@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # newloop — create a loop project from the ai-loop-kit template.
-#   newloop <name> [--from <folder>] [--no-github]
-# --from copies an existing folder's files into sources/ (the original
-# folder is not changed). Then: cd into the project, run `claude`, /intake.
+#   newloop <name> [--from <folder>] [--orchestrator AGENT] [--workers A,B]
+#                  [--roles alternate|fixed] [--no-github]
+# AGENT is claude, codex or agy. --from copies an existing folder's files
+# into sources/ (the original folder is not changed). Then the orchestrator
+# runs the intake (playbooks/intake.md) and you approve the brief.
 set -euo pipefail
 
 SOURCE="${BASH_SOURCE[0]}"
@@ -12,25 +14,44 @@ while [ -L "$SOURCE" ]; do
   case $SOURCE in /*) ;; *) SOURCE="$DIR/$SOURCE" ;; esac
 done
 KIT_HOME=$(cd -P "$(dirname "$SOURCE")/.." && pwd)
+# shellcheck disable=SC2034  # read by lib/common.sh
 P=""
 # shellcheck source=../lib/common.sh
 . "$KIT_HOME/lib/common.sh"
+# shellcheck source=../lib/agents.sh
+. "$KIT_HOME/lib/agents.sh"
 kit_load_config
 
 name=""
 from=""
 github=$GITHUB_AUTO_CREATE
+orch=$DEFAULT_ORCHESTRATOR
+workers=$DEFAULT_WORKERS
+roles=alternate
 while [ $# -gt 0 ]; do
   case $1 in
     --from) from=${2:-}; shift 2 ;;
+    --orchestrator) orch=${2:-}; shift 2 ;;
+    --workers) workers=${2:-}; shift 2 ;;
+    --roles) roles=${2:-}; shift 2 ;;
     --no-github) github=0; shift ;;
-    -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) name=$1; shift ;;
   esac
 done
 
-[ -n "$name" ] || die "usage: newloop <name> [--from <folder>] [--no-github]"
+[ -n "$name" ] || die "usage: newloop <name> [--from <folder>] [--orchestrator AGENT] [--workers A,B] [--roles alternate|fixed] [--no-github]"
+wa=${workers%%,*}
+wb=${workers#*,}
+[ "$wa" != "$workers" ] || die "--workers needs two agents separated by a comma, e.g. claude,agy"
+for a in "$orch" "$wa" "$wb"; do
+  agent_valid "$a" || die "unknown agent '$a' (use: $AGENTS_KNOWN)"
+  agent_installed "$a" || echo "Note: $a ($(agent_bin "$a")) isn't installed on this machine yet."
+done
+case $roles in alternate|fixed) ;; *) die "--roles must be alternate or fixed" ;; esac
+[ "$wa" != "$wb" ] || echo "Note: both workers are $wa. Two different agents catch more of each other's mistakes."
+
 slug=$(slugify "$name")
 [ -n "$slug" ] || die "name needs at least one letter or digit"
 [ "$slug" = "$name" ] || echo "Using the name '$slug'."
@@ -41,13 +62,11 @@ if [ -n "$from" ]; then
   from=$(cd "$from" && pwd -P)
 fi
 
-case $dest in
-  *"Mobile Documents"*|*CloudStorage*|*"Google Drive"*|*Dropbox*)
-    echo "Note: $PROJECTS_DIR is inside a cloud-synced folder. Git and file sync"
-    echo "can conflict (duplicate 'file 2.md' copies, missing files). A plain local"
-    echo "folder is safer; change PROJECTS_DIR in $KIT_HOME/config/kit.env."
-    ;;
-esac
+if in_cloud_folder "$dest"; then
+  echo "Note: $PROJECTS_DIR is inside a cloud-synced folder. Git and file sync"
+  echo "can conflict (duplicate 'file 2.md' copies, missing files). A plain local"
+  echo "folder is safer: loop config PROJECTS_DIR=/path/to/local/folder"
+fi
 
 mkdir -p "$PROJECTS_DIR"
 cp -R "$KIT_HOME/template" "$dest"
@@ -59,8 +78,13 @@ printf 'draft\n' >"$dest/.loop/status"
 
 created=$(date +%F)
 for f in "$dest"/*.md; do
-  NAME="$slug" CREATED="$created" perl -pi -e 's/\{\{PROJECT_NAME\}\}/$ENV{NAME}/g; s/\{\{CREATED\}\}/$ENV{CREATED}/g' "$f"
+  NAME="$slug" CREATED="$created" KH="$KIT_HOME" \
+    perl -pi -e 's/\{\{PROJECT_NAME\}\}/$ENV{NAME}/g; s/\{\{CREATED\}\}/$ENV{CREATED}/g; s/\{\{KIT_HOME\}\}/$ENV{KH}/g' "$f"
 done
+kv_set "$dest/project.env" ORCHESTRATOR "$orch"
+kv_set "$dest/project.env" WORKER_A "$wa"
+kv_set "$dest/project.env" WORKER_B "$wb"
+kv_set "$dest/project.env" ROLES "$roles"
 
 if [ -n "$from" ]; then
   echo "Copying $from into sources/ (originals untouched)..."
@@ -92,9 +116,9 @@ fi
 cat <<EOF
 
 Created $dest
+Team: orchestrator $(agent_label "$orch") | worker A $(agent_label "$wa") | worker B $(agent_label "$wb") | roles: $roles
 
-Next:
-  cd "$dest"
-  claude
-  /intake
+Next: the intake (brief, assumptions, agenda). Either
+  - the agent that ran this setup continues with $KIT_HOME/playbooks/intake.md, or
+  - open the orchestrator in the project:  loop open $slug   (Rex), or  cd "$dest" && $(agent_bin "$orch")
 EOF

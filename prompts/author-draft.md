@@ -1,13 +1,15 @@
 # Step: write the first draft
 
-Item: {{ITEM}} (find its question in AGENDA.md). Report file: {{REPORT}}. This is round 1 of at most {{MAX_ROUNDS}}.
+Item: {{ITEM}} (find its question in AGENDA.md). Report file: {{REPORT}}. This is round 1 of at most {{MAX_ROUNDS}}. Another agent ({{REVIEWER_LABEL}}) will audit your report independently, so show your sources and reasoning.
+
+Direction from the user for this round: {{DIRECTION}}
 
 1. Apply any answered decisions (see the house rules).
-2. Research the item. Use web search for anything that changes over time (fee schedules, reimbursement, prices, published costs) and prefer primary sources: CMS, peer-reviewed papers, company filings, official documents. Use sources/ and earlier reports where they help, and cite them.
+2. Research the item. Use web search for anything that changes over time (prices, rates, rules, published figures) and prefer primary sources: official statistics and regulators, peer-reviewed papers, company filings, original documents. Use sources/ and earlier reports where they help, and cite them.
 3. Write {{REPORT}} in this structure:
 
        # {{ITEM}} — the question
-       Status: draft (round 1) | Updated: {{TODAY}}
+       Status: draft (round 1) | Author: {{AGENT_LABEL}} | Updated: {{TODAY}}
 
        ## Bottom line
        3–5 bullets.

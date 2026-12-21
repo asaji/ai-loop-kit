@@ -23,4 +23,4 @@ or exactly one line:
 
     NONE: one-sentence reason
 
-Use lowercase letters, digits and hyphens in the slug. Do not start writing the report in this step. Only edit AGENDA.md, DECISIONS.md and .loop/tmp/next.
+Use lowercase letters, digits and hyphens in the slug. Do not start writing the report in this step: a worker does that. Only edit AGENDA.md, DECISIONS.md and .loop/tmp/next.
