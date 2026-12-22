@@ -149,9 +149,9 @@ item_builder() {
 next_builder() {
   local n
   if [ "$ROLES" = fixed ]; then printf 'A'; return; fi
-  # Building code needs an agent that edits files itself (not agy).
-  if is_code && ! agent_writes_files "$WORKER_B"; then printf 'A'; return; fi
-  if is_code && ! agent_writes_files "$WORKER_A"; then printf 'B'; return; fi
+  # An agent that can't build code (a custom AGY_CMD) only audits.
+  if is_code && ! agent_builds_code "$WORKER_B"; then printf 'A'; return; fi
+  if is_code && ! agent_builds_code "$WORKER_A"; then printf 'B'; return; fi
   n=0
   if [ -f "$P/.loop/history.tsv" ]; then
     n=$(awk -F'\t' '$2 == "planned"' "$P/.loop/history.tsv" | wc -l | tr -d ' ')
@@ -528,7 +528,7 @@ author_step() { # [direction] ; sets AUTHOR_BLOCKED
   rm -f "$P/.loop/tmp/author-status"
   allowed=("$report" DECISIONS.md ASSUMPTIONS.md .loop/tmp/author-status)
   if is_code; then
-    agent_writes_files "$agent" || { log "$label can't build code (it only audits)."; return 1; }
+    agent_builds_code "$agent" || { log "$label can't build code (it only audits)."; return 1; }
     code_ensure_worktree "$item" || return 1
     rules=_rules-code draft=code-draft revise=code-revise
   fi
@@ -1189,7 +1189,7 @@ cmd_set_current() {
   [ -z "$(cur_get ITEM)" ] || die "item $(cur_get ITEM) is already in progress"
   case $builder in A|B) ;; '') builder=$(next_builder) ;; *) die "--builder must be A or B" ;; esac
   if is_code; then
-    agent_writes_files "$(worker_agent "$builder")" ||
+    agent_builds_code "$(worker_agent "$builder")" ||
       die "$(agent_label "$(worker_agent "$builder")") can audit code but not build it; use --builder $(other_role "$builder")"
     code_ensure_worktree "$item" || die "couldn't prepare the app's working copy; see the lines above"
   fi
@@ -1401,6 +1401,9 @@ cmd_doctor() {
       printf '  %-7s missing (%s not found)\n' "$a" "$(agent_bin "$a")"
     fi
   done
+  if agent_installed agy && [ -z "$AGY_CMD" ] && ! agy_has_settings; then
+    printf '  WARN: this agy has no --settings option, which the loop needs to limit what it may change; run: agy update\n'
+  fi
   if agent_installed agy && [ -n "$AGY_EXTRA_ARGS" ] && [ -z "$AGY_CMD" ]; then
     case "$AGY_EXTRA_ARGS" in
       *print-timeout*)

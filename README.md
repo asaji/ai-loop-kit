@@ -130,7 +130,7 @@ Whichever you pick, the machine must stay awake (e.g. Amphetamine or `sudo pmset
 |---|---|---|
 | **Claude Code** (`claude -p`) | edits files in the project; file and web tools only, shell denied | read-only tools |
 | **Codex** (`codex exec`) | sandboxed to the project folder (`workspace-write`) | `read-only` sandbox |
-| **Antigravity** (`agy -p`) | answers with whole files between markers; the loop writes only the files that step may change | text only |
+| **Antigravity** (`agy -p`) | code projects: edits files in the project folder only, shell denied. Research: answers with whole files between markers and the loop writes only the files that step may change | can't change files or run commands |
 
 Every auditor gets its material inside the prompt, and anything an agent changes during an audit is set aside with `git stash`. Pin models with `loop config CLAUDE_MODEL=…`, `CODEX_MODEL=…`, `AGY_MODEL_ARGS="--model …"` (`agy models` lists them), and name them in reports with `CLAUDE_LABEL`, `CODEX_LABEL`, `AGY_LABEL`.
 
@@ -142,7 +142,7 @@ Every auditor gets its material inside the prompt, and anything an agent changes
 
 ## Safety
 
-- Unattended Claude steps can't run shell commands; Codex runs in its sandbox; Antigravity never writes files itself. project.env is parsed, never executed, and `loop config` refuses values that could run code.
+- Unattended Claude steps can't run shell commands; Codex runs in its sandbox; Antigravity gets permission rules for each run (no shell; writes only inside the project folder when it builds code, none otherwise), without changing your own agy settings. This needs an agy with `--settings`; a custom `AGY_CMD` is not limited this way. project.env is parsed, never executed, and `loop config` refuses values that could run code.
 - `ASSUMPTIONS.md` is yours: the agents change a value only to apply a decision you answered, and cite it.
 - Every number in a report must carry a source, an assumption id or an [estimate] label; auditors reject unlabelled figures.
 - Keep personal or confidential information about identifiable people (patients, clients, employees) out of projects: everything passes through cloud AI services and, if you use them, GitHub and ntfy.

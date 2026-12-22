@@ -58,7 +58,6 @@ done
 [ -n "$name" ] || die "usage: newloop <name> [--from <folder>] [--orchestrator AGENT] [--workers A,B] [--roles alternate|fixed] [--no-github]"
 case $type in research|code) ;; *) die "--type must be research or code" ;; esac
 if [ -z "$workers" ]; then
-  # Both of these can build code; Antigravity can only audit it.
   if [ "$type" = code ]; then workers=claude,codex; else workers=$DEFAULT_WORKERS; fi
 fi
 wa=${workers%%,*}
@@ -80,8 +79,8 @@ if [ "$type" = code ]; then
   for v in "$REPO" "$base" "$check" "$setup"; do
     code_setting_valid "$v" || die "--repo, --base, --check and --setup can't contain double quotes, backslashes, # or line breaks"
   done
-  if ! agent_writes_files "$wa" && ! agent_writes_files "$wb"; then die "a code project needs claude or codex as a worker"; fi
-  if [ "$roles" = fixed ] && ! agent_writes_files "$wa"; then die "with fixed roles, worker A builds, so it must be claude or codex"; fi
+  if ! agent_builds_code "$wa" && ! agent_builds_code "$wb"; then die "a code project needs a worker that can edit files; a custom AGY_CMD can only audit"; fi
+  if [ "$roles" = fixed ] && ! agent_builds_code "$wa"; then die "with fixed roles, worker A builds, and a custom AGY_CMD can only audit"; fi
   [ -n "$check" ] || echo "Note: no --check command. Set one so passing means tested: loop set $name CHECK_CMD='npm test'"
 elif [ -n "$REPO$base$check$setup" ]; then
   die "--repo, --base, --check and --setup need --type code"

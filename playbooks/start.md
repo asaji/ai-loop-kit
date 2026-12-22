@@ -16,7 +16,7 @@ Run `bin/loop doctor` and read it.
 ## 3. Ask the setup questions
 Ask everything in **one message** (or with your structured question tool if you have one). Give each question its default so the user can answer "defaults" or just the ones they care about. Offer only agents that doctor shows as installed.
 
-For the project, first settle the **type** if it isn't obvious: a **research** question (default), or **code**, changes to an existing app. For code, ask for the app's folder (a git repo) and its test command; the workers default to `claude` + `codex`, because Antigravity can audit code but not build it. Code projects run supervised only for now: skip the heartbeat question, and after the intake use `playbooks/crosscheck-code.md` instead of section 6.
+For the project, first settle the **type** if it isn't obvious: a **research** question (default), or **code**, changes to an existing app. For code, ask for the app's folder (a git repo) and its test command; the workers default to `claude` + `codex`; any two of the three agents can build and audit. Code projects run supervised only for now: skip the heartbeat question, and after the intake use `playbooks/crosscheck-code.md` instead of section 6.
 1. **Name** (short, e.g. `sp-finance`) and, optionally, **a folder of existing material** to copy into `sources/` (originals are left untouched).
 2. **The two workers** that write and audit each other's work. Default: two *different* agents (different companies' models catch more of each other's mistakes), e.g. `claude` + `agy`, or `claude` + `codex`.
 3. **The orchestrator** (plans, closes items, keeps the summary, and is the agent they'll talk to). Default: you.

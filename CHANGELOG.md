@@ -4,6 +4,16 @@ This file records dated architectural decisions, bug fixes, and changes for both
 
 > **Instruction for AI Agents:** Whenever you modify this repository, append a new dated section (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) at the top of the log below documenting which agent/model made the changes, what changed, and why.
 
+## 2026-12-22 — Claude Code (Opus 5.6) — Antigravity can build code; its runs are now restricted
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.6
+- Antigravity can be a builder in code projects, not only an auditor. It edits files itself, inside the project folder only (`agent_builds_code`, `agy_settings` in `lib/agents.sh`). Research projects still use file blocks.
+- Security fix: every Antigravity run, audits included, now gets permission rules through `--settings` (no shell; no writes unless it is building). Without them agy 1.6.2 ran a shell command and wrote outside the project folder in print mode without asking. The user's own agy settings are not changed.
+- An agy without `--settings` is refused with a message to update it, and `loop doctor` warns about it. A run that agy stops because of a denied action fails instead of being retried. A custom `AGY_CMD` can still only audit code, and isn't restricted.
+- Existing code projects with `ROLES=alternate` and Antigravity as a worker will now alternate builders; `ROLES=fixed` keeps worker A as the builder.
+- `tests/smoke.sh`: Antigravity building, revising and auditing, its rules, an old agy, and a denied run.
+- Why: the user ran a real code project and found that Antigravity could only audit.
+
 ## 2026-12-22 — Claude Code (Opus 5.6) — Builders reread the item before every revision
 - **Agent / Tool:** Claude Code
 - **Model:** Claude Opus 5.6

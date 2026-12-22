@@ -2,12 +2,15 @@
 """Stand-in for the agent CLIs in tests/smoke.sh: does each loop step's job
 with canned content, so the plumbing can be tested without AI calls.
 Usage: mock_agent.py <claude|codex|agy> <the real CLI's arguments...>"""
-import sys, os, re, datetime
+import sys, os, re, datetime, json
 
 kind = sys.argv[1]
 args = sys.argv[2:]
 if args[:1] in (['--version'], ['--help']):
-    print(f'mock {kind} 0.0'); sys.exit(0)
+    print(f'mock {kind} 0.0')
+    if kind == 'agy' and not os.environ.get('MOCK_AGY_OLD'):
+        print('  --settings   Settings for this session only')
+    sys.exit(0)
 logdir = os.environ.get('MOCK_LOG_DIR', '/tmp')
 with open(os.path.join(logdir, f'mock-{kind}-args.log'), 'a') as f:
     f.write(repr([a[:60] for a in args]) + '\n')
@@ -30,7 +33,13 @@ elif kind == 'agy':
     if os.environ.get('MOCK_AGY_SILENT'):
         sys.exit(0)
     prompt = args[args.index('-p') + 1]
-    write = False
+    rules = json.loads(args[args.index('--settings') + 1])['permissions']
+    with open(os.path.join(logdir, 'agy-rules.log'), 'a') as f:
+        f.write(json.dumps(rules) + '\n')
+    assert 'command(*)' in rules['deny'], rules
+    write = f'write_file({os.getcwd()})' in rules['allow']
+    if os.environ.get('MOCK_AGY_DENIED'):
+        sys.exit(print('no output produced: auto-denied', file=sys.stderr))
 else:
     sys.exit('unknown mock kind ' + kind)
 blocks = '<<<FILE: path/to/file.md>>>' in prompt   # the file-block protocol

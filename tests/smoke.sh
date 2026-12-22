@@ -151,7 +151,7 @@ printf '#!/bin/sh\necho "$@" >>"%s/gh.log"\n' "$T" >"$T/bin/gh"
 chmod +x "$T/bin/gh"
 W="$T/projects/apploop/worktree"
 check "code project needs a repo" "! '$N' nope --type code >/dev/null 2>&1"
-check "code project refuses agy as the only builder" "! '$N' nope --type code --repo '$T/my app' --workers agy,agy >/dev/null 2>&1"
+check "a custom AGY_CMD can't be the only builder" "! AGY_CMD=cat '$N' nope --type code --repo '$T/my app' --workers agy,agy >/dev/null 2>&1"
 "$N" apploop --type code --repo "$T/my app" --check "grep -q fixed app.txt" --setup "touch setup-ran" >/dev/null
 cd "$T/projects/apploop"
 add_items "A-001 Fix the app" "A-002 Another"
@@ -183,6 +183,27 @@ check "PR opened from the pushed branch" "grep -q 'pr create --head loop/apploop
 check "next item starts clean from the base, roles swapped" "[ \"\$(cat '$W/app.txt')\" = original ] && grep -q 'BUILDER=B' .loop/current"
 MOCK_CODEX_FAIL=1 "$L" build . >/dev/null 2>&1 || true
 check "a failed codex run is reported as a failure" "grep -q \"Codex: 'A-002 r1: drafting' failed\" .loop/loop.log"
+
+"$N" agyloop --type code --repo "$T/my app" --workers agy,claude --check "grep -q fixed app.txt" >/dev/null
+cd "$T/projects/agyloop"
+add_items "A-001 Fix the app"
+"$L" approve . >/dev/null 2>&1
+"$L" set-current . A-001 reports/a-001-fix.md >/dev/null 2>&1
+: >"$T/agy-rules.log"
+MOCK_AGY_OLD=1 "$L" build . >/dev/null 2>&1 || true
+check "an agy that can't be limited is refused" "[ ! -s '$T/agy-rules.log' ] && grep -q 'no --settings option' .loop/loop.log"
+MOCK_AGY_DENIED=1 "$L" build . >/dev/null 2>&1 || true
+check "a denied agy run fails without a retry" "[ \"\$(wc -l <'$T/agy-rules.log' | tr -d ' ')\" = 1 ] && grep -q 'tried something this step' .loop/loop.log"
+"$L" build . >/dev/null 2>&1
+check "agy builds code itself" "grep -q 'built by agy' reports/a-001-fix.md && [ \"\$(cat worktree/app.txt)\" = broken ]"
+check "agy may only write in the project, not its settings" "tail -n 1 '$T/agy-rules.log' | grep -q '\"allow\": \\[\"write_file(.*/projects/agyloop)\"' && tail -n 1 '$T/agy-rules.log' | grep -q 'deny.*agyloop/project.env.*agyloop/worktree/.git'"
+"$L" review . >/dev/null 2>&1
+"$L" build . >"$T/agy2.out" 2>/dev/null
+check "agy revises code after the audit" "grep -q 'CHECKS=pass' '$T/agy2.out' && [ -s reviews/a-001-r1-response.md ]"
+"$L" set agyloop WORKER_A=claude >/dev/null && "$L" set agyloop WORKER_B=agy >/dev/null
+"$L" review . >"$T/agyrev.out" 2>/dev/null
+check "agy audits without write access" "grep -q 'VERDICT=PASS' '$T/agyrev.out' && tail -n 1 '$T/agy-rules.log' | grep -q '\"allow\": \\[\\], \"deny\": \\[\"write_file(\\*)\"'"
+cd "$T/projects/apploop"
 check "the user's own checkout is untouched" "[ \"\$(cat '$T/my app/app.txt')\" = original ] && [ \"\$(git -C '$T/my app' status --porcelain)\" = '?? notes.txt' ] && [ \"\$(git -C '$T/my app' rev-parse --abbrev-ref HEAD)\" = main ]"
 check "clean tree" "[ -z \"\$(git status --porcelain)\" ]"
 fi
