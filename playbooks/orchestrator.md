@@ -11,6 +11,7 @@ Run `loop status .` and give a short status: where it stands, the current item a
 - **Where are we / what did we find?** Read SUMMARY.md, the latest reports and the recent history (`loop status .`, `git log --oneline -15`). Answer briefly; point to files for detail.
 - **Answer a question** ("D-004: use 4 days"): write their answer after `- Answer:` under that decision in DECISIONS.md, in their words. Then `loop commit . "Answer D-004"` and `loop nudge .` so the heartbeat picks it up now. A BLOCKING answer resumes the item that was waiting on it.
 - **Give direction** ("focus on X", "drop Y", "this number is wrong"): change AGENDA.md (add, reprioritize, move to Dropped), or add the direction to BRIEF.md's Notes if it applies to everything. If they correct one of their own numbers, update ASSUMPTIONS.md (it's theirs; note the date). Commit with `loop commit . "<what changed>"`.
+- **See what's happening** ("show me the agents", "open the animation"): `loop watch . --pane` opens a live view beside this pane in Rex. Outside Rex, tell them to run `loop watch` in another terminal. Never run plain `loop watch` yourself: it doesn't return.
 - **Pause / resume**: `loop stop .` / `loop start .`.
 - **Change the team or limits**: `loop set . WORKER_B=codex` (also ORCHESTRATOR, WORKER_A, ROLES, AUTONOMY, MAX_ROUNDS, MAX_ITEMS_PER_DAY, MAX_DEPTH, SUMMARY_EVERY, TICK_MINUTES). Changes apply from the next item.
 - **Run one item with them watching**: follow the kit's `playbooks/crosscheck.md`. Pause the heartbeat first.

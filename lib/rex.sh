@@ -34,11 +34,13 @@ rex_session_exists() {
 
 # Open the project's Rex session:
 #   ┌──────────────────────────┬──────────────────┐
-#   │ orchestrator (you chat)  │ worker A log     │
+#   │ orchestrator (you chat)  │ live view        │
 #   │                          ├──────────────────┤
-#   ├──────────────────────────┤ worker B log     │
-#   │ heartbeat (loop run)     │                  │
+#   │                          │ worker A log     │
+#   ├──────────────────────────┼──────────────────┤
+#   │ heartbeat (loop run)     │ worker B log     │
 #   └──────────────────────────┴──────────────────┘
+# Code projects have no heartbeat, so no heartbeat pane.
 rex_open_session() {
   local s orch_cmd
   s=$(rex_session_name)
@@ -50,13 +52,15 @@ rex_open_session() {
   orch_cmd=$(agent_interactive_cmd "$ORCHESTRATOR")
   "$REX_BIN" new "$s" --cwd "$P" -- bash -lc "$orch_cmd; exec \"\${SHELL:-/bin/bash}\" -l" >/dev/null ||
     return 1
-  "$REX_BIN" run -s "$s" --split below --ratio 25 --label heartbeat --cwd "$P" -- \
+  is_code || "$REX_BIN" run -s "$s" --split below --ratio 25 --label heartbeat --cwd "$P" -- \
     bash -lc '"$0" run "$1"; echo; echo "Heartbeat stopped. Press Enter to close this pane."; read -r _' \
     "$KIT_HOME/bin/loop" "$P" >/dev/null || return 1
-  "$REX_BIN" run -s "$s" --split right --ratio 40 --label worker-a --cwd "$P" -- \
+  "$REX_BIN" run -s "$s" --split right --ratio 40 --label loop-watch --cwd "$P" -- \
+    "$KIT_HOME/bin/loop" watch "$P" >/dev/null || return 1
+  "$REX_BIN" run -s "$s" -b loop-watch --split below --label worker-a --cwd "$P" -- \
     tail -n 80 -F "$P/.loop/role-A.log" >/dev/null || return 1
   "$REX_BIN" run -s "$s" -b worker-a --split below --label worker-b --cwd "$P" -- \
     tail -n 80 -F "$P/.loop/role-B.log" >/dev/null || return 1
-  echo "Opened Rex session '$s': orchestrator, heartbeat and both workers."
+  echo "Opened Rex session '$s': orchestrator, live view and both workers$(is_code || printf ', and the heartbeat')."
   echo "Pick it in the Rex app (Mac or iPhone). Talk to the loop in the orchestrator pane."
 }

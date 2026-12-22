@@ -103,7 +103,9 @@ code_checks() { # item round
     printf 'No CHECK_CMD is set for this project, so nothing was tested.\n' >"$out"
   else
     log "Checks: $CHECK_CMD"
+    activity checks "running the checks"
     if code_run "$CHECK_CMD" "$out"; then result=pass; else result=fail; fi
+    activity_clear
     code_discard_strays checks
   fi
   {

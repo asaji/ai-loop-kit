@@ -67,7 +67,7 @@ newloop my-app-loop --type code --repo ~/path/to/my-app --check "npm test" --set
 
 Or say "start a loop" and tell the agent it's for an app. For each item:
 - The loop makes a branch and a private copy of the app (a git worktree). Your own checkout isn't touched.
-- The builder (Claude or Codex) makes the change. The loop commits it and runs your check command.
+- The builder (one of your two workers) makes the change. The loop commits it and runs your check command.
 - The other worker audits the diff. **An item passes only if the audit passes and the checks don't fail.**
 - **Major decisions come to you** through the orchestrator: new dependencies, database changes, login or personal data, architecture, deployment, weakened tests.
 - When it's done, you can have it open a pull request (`loop pr`). It never merges.
@@ -93,6 +93,7 @@ You can also open any agent in a project folder yourself; whichever you open act
 | `loop list` · `loop status <project>` | All projects · where one stands (team, current item, questions) |
 | `loop start <project>` | Run it (Rex: opens its session with the heartbeat) |
 | `loop stop <project>` | Pause |
+| `loop watch <project>` | Animated live view: who is building, auditing or revising, and how each round went. `--pane` opens it beside your Rex pane; `--demo` plays an example |
 | `loop open <project>` | Open its Rex session without starting it |
 | `loop nudge <project>` | Run now instead of at the next tick (after you answer a question) |
 | `loop once <project>` | One full item now, in this terminal |
@@ -181,6 +182,7 @@ ai-loop-kit/
 │   ├── common.sh             # settings, logging, notifications (bash 3.2 compatible)
 │   ├── agents.sh             # how claude / codex / agy are called
 │   ├── rex.sh                # Rex status and session layout
+│   ├── watch.sh · watch.pl    # the live view (loop watch)
 │   └── code.sh               # code projects: worktree, checks, diff
 ├── config/kit.env.example    # kit settings (install.sh makes config/kit.env)
 ├── prompts/                  # what the agents are told at each step

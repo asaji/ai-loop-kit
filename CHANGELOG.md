@@ -4,6 +4,16 @@ This file records dated architectural decisions, bug fixes, and changes for both
 
 > **Instruction for AI Agents:** Whenever you modify this repository, append a new dated section (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) at the top of the log below documenting which agent/model made the changes, what changed, and why.
 
+## 2026-12-22 — Claude Code (Opus 5.6) — Live view of the agents (`loop watch`)
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.6
+- `loop watch`: an animated view of the orchestrator and both workers: who is building, auditing or revising, the checks, each round's result, and questions waiting for the user. `--pane` opens it beside the current Rex pane, `--once` prints one picture, `--demo` plays a made-up item. New `lib/watch.sh` and `lib/watch.pl` (perl, no new dependency).
+- Each step records itself in `.loop/tmp/activity` while it runs; the view only reads files. A step whose loop process has died isn't shown as running.
+- The project's Rex session (`loop open`, `loop start`) now includes the live view, and code projects no longer get a heartbeat pane, which could only show an error.
+- The code playbook opens the live view at the start of an item; the orchestrator playbook opens it on request.
+- `tests/smoke.sh`: the view during an audit and a revision, after a step, after a crash, in a real pseudo-terminal, and opening in Rex.
+- Why: the user wants to see what is happening and which agents are involved while talking to the orchestrator.
+
 ## 2026-12-22 — Claude Code (Opus 5.6) — Antigravity can build code; its runs are now restricted
 - **Agent / Tool:** Claude Code
 - **Model:** Claude Opus 5.6

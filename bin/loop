@@ -22,6 +22,8 @@ export KIT_HOME
 . "$KIT_HOME/lib/rex.sh"
 # shellcheck source=../lib/code.sh
 . "$KIT_HOME/lib/code.sh"
+# shellcheck source=../lib/watch.sh
+. "$KIT_HOME/lib/watch.sh"
 kit_load_config
 
 P=""
@@ -34,6 +36,8 @@ loop — an orchestrator and two cross-checking AI workers
 Everyday
   loop list                      All projects and their status
   loop status   [project]        Where a project stands
+  loop watch    [project]        Live view: who is working and how the rounds went
+                                 (--pane: beside this Rex pane; --once; --demo)
   loop start    <project>        Run it (HEARTBEAT=rex: opens its Rex session)
   loop stop     <project>        Pause runs (status: paused)
   loop open     <project>        Open the project's Rex session without starting it
@@ -289,6 +293,7 @@ run_step() {
   log "$label: $what"
   role_log "$role" "$what ($label) ..."
   rex_status working "$PNAME: $what ($label)"
+  activity "$role" "$what"
   git_commit "Before: $what" || true
   if [ "$mode" = write ] && ! agent_writes_files "$agent"; then
     export P_ALLOWED_FILES
@@ -307,6 +312,7 @@ run_step() {
       stash_stray_edits "$tag"
     fi
   fi
+  activity_clear
   if [ "$rc" -eq 0 ]; then
     role_log "$role" "$what: done"
     # Show audits in the worker's pane; writing steps show which files changed.
@@ -1431,6 +1437,7 @@ case $cmd in
   run) cmd_run "$@" ;;
   once) cmd_once "$@" ;;
   status) cmd_status "$@" ;;
+  watch) cmd_watch "$@" ;;
   list) cmd_list ;;
   start) cmd_start "$@" ;;
   stop) cmd_stop "$@" ;;
