@@ -126,6 +126,7 @@ add_items "A-001 Question that blocks"
 "$L" start demo3 >/dev/null 2>&1
 check "loop start opens the Rex session" "grep -q '^new loop-demo3' '$T/rex.log'"
 check "session has heartbeat and worker panes" "grep -q 'label heartbeat.*bash -lc' '$T/rex.log' && grep -q 'label worker-a' '$T/rex.log' && grep -q 'label worker-b' '$T/rex.log'"
+check "session has the live view" "grep -q 'label loop-watch.* watch ' '$T/rex.log'"
 check "status is active" "[ \"\$(cat .loop/status)\" = active ]"
 MOCK_BLOCK_ITEM=A-001 LOOP_RUN_MAX_TICKS=1 LOOP_RUN_POLL_SEC=0 REX_STATUS_OUT="$T/osc.txt" \
   "$L" run demo3 >"$T/run.out" 2>&1
@@ -197,8 +198,18 @@ check "a denied agy run fails without a retry" "[ \"\$(wc -l <'$T/agy-rules.log'
 "$L" build . >/dev/null 2>&1
 check "agy builds code itself" "grep -q 'built by agy' reports/a-001-fix.md && [ \"\$(cat worktree/app.txt)\" = broken ]"
 check "agy may only write in the project, not its settings" "tail -n 1 '$T/agy-rules.log' | grep -q '\"allow\": \\[\"write_file(.*/projects/agyloop)\"' && tail -n 1 '$T/agy-rules.log' | grep -q 'deny.*agyloop/project.env.*agyloop/worktree/.git'"
-"$L" review . >/dev/null 2>&1
-"$L" build . >"$T/agy2.out" 2>/dev/null
+MOCK_WATCH="$L" "$L" review . >/dev/null 2>&1
+check "live view shows the auditor at work" "grep -q 'auditing' '$T/watch-claude.txt' && grep -q 'Claude Code: A-001 r1: auditing' '$T/watch-claude.txt' && grep -q 'A-001  Fix the app' '$T/watch-claude.txt'"
+MOCK_WATCH="$L" "$L" build . >"$T/agy2.out" 2>/dev/null
+check "live view shows the revision and round 1's result" "grep -q 'revising' '$T/watch-agy.txt' && grep -q 'Round 1 .*✗ checks .*✗ audit: 1 to fix' '$T/watch-agy.txt' && grep -q 'round 2 of 3' '$T/watch-agy.txt'"
+check "live view goes quiet after the step" "[ ! -e .loop/tmp/activity ] && '$L' watch . --once | grep -q 'The orchestrator has the next step'"
+printf 'WHO=A\nWHAT=stuck\nSTART=1\nPID=99999999\n' >.loop/tmp/activity
+check "live view ignores a step whose loop has died" "! '$L' watch . --once | grep -q stuck"
+rm -f .loop/tmp/activity
+check "live view animates, stops on a signal and restores the terminal" "python3 '$KIT/tests/watch_pty.py' '$L' ."
+REX_BLOCK=block-1 "$L" watch . --pane >/dev/null
+check "live view opens beside the orchestrator in Rex" "grep -q '^split -b block-1 --split right .*--focus=false.* watch ' '$T/rex.log'"
+check "outside Rex it says how to open it" "'$L' watch . --pane | grep -q 'another terminal'"
 check "agy revises code after the audit" "grep -q 'CHECKS=pass' '$T/agy2.out' && [ -s reviews/a-001-r1-response.md ]"
 "$L" set agyloop WORKER_A=claude >/dev/null && "$L" set agyloop WORKER_B=agy >/dev/null
 "$L" review . >"$T/agyrev.out" 2>/dev/null

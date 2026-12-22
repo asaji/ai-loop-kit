@@ -44,6 +44,12 @@ else:
     sys.exit('unknown mock kind ' + kind)
 blocks = '<<<FILE: path/to/file.md>>>' in prompt   # the file-block protocol
 
+if os.environ.get('MOCK_WATCH'):   # what the live view shows during this step
+    import subprocess
+    with open(os.path.join(logdir, f'watch-{kind}.txt'), 'w') as f:
+        subprocess.run([os.environ['MOCK_WATCH'], 'watch', '.', '--once'], stdout=f, stdin=subprocess.DEVNULL,
+                       env={**os.environ, 'COLUMNS': '78'})
+
 def rd(p):
     return open(p).read() if os.path.exists(p) else ''
 def m(pat):
