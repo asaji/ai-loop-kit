@@ -75,6 +75,7 @@ check "first item built by worker A, blocked, parked" "grep -q 'BUILDER=A' .loop
 check "second item built by worker B (agy, file blocks)" "grep -q 'built by agy' reports/a-002-mock.md && grep -q 'revised by agy' reports/a-002-mock.md"
 check "agy's response file written" "[ -s reviews/a-002-r1-response.md ]"
 check "second item audited by claude in read mode" "grep -q 'Reviewer: Claude Code (worker A)' reviews/a-002-r1-review.md && grep -q 'Bash,Write,Edit' '$T/mock-claude-args.log'"
+check "agy gets the item when it revises a report" "grep -q 'Read A-002 in AGENDA.md again' '$T/last-revise-agy.prompt' && grep -q 'A-002 .*Second question' '$T/last-revise-agy.prompt'"
 check "second item closed after two audits" "grep -q 'closed	A-002	pass r2' .loop/history.tsv"
 check "follow-up question added" "grep -q 'parent:A-002' AGENDA.md"
 
@@ -171,6 +172,7 @@ check "auditor's stray edit removed" "[ \"\$(cat '$W/app.txt')\" = broken ]"
 check "can't close as pass without a PASS" "! '$L' finish-item . pass >/dev/null 2>&1"
 check "can't open a PR before closing" "! PATH='$T/bin:$PATH' '$L' pr . A-001 'Fix' >/dev/null 2>&1"
 "$L" build . --note "Use the blue button" >"$T/build2.out" 2>/dev/null
+check "a code revision sends the builder back to the item" "grep -q 'Read A-001 in AGENDA.md again' '$T/last-revise-claude.prompt'"
 "$L" review . >"$T/review2.out" 2>/dev/null
 check "auditor sees the user's direction" "grep -q 'Use the blue button' '$T/last-audit.prompt'"
 check "fixed, checked and passed in round 2" "grep -q 'CHECKS=pass' '$T/build2.out' && grep -q 'VERDICT=PASS' '$T/review2.out'"

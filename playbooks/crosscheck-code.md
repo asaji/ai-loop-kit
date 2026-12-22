@@ -13,7 +13,7 @@ You are the orchestrator of an ai-loop-kit project with `TYPE=code`: the workers
    Otherwise tell the user in a few lines what the app now does differently.
 4. **Audit.** `loop review <project>`. The other worker audits the diff. The verdict is REVISE whenever the checks failed, whatever the auditor said.
 5. **Show the user the audit**: each finding in one line, with whether you'd accept or reject it and why. Check disputed findings against the code yourself. The user can overrule; what they decide goes into the next `loop build --note`.
-6. If the verdict is REVISE and fewer than MAX_ROUNDS audits are done, go back to step 3.
+6. If the verdict is REVISE and fewer than MAX_ROUNDS audits are done, go back to step 3. First add anything your own checks found that the audit missed to the item's entry in AGENDA.md, and `loop commit <project> "Add findings to A-0NN"`: the builder rereads the item every round. (`--note` is only for the user's own direction.)
 7. **Close.** Follow the kit's `prompts/close.md` yourself (outcome "pass" or "maxrounds"), then `loop finish-item <project> pass` (or `maxrounds`).
 8. **Hand over.** Tell the user: what changed, how to try it, the check result, and anything unresolved. Then ask whether to open a pull request. Only on a yes: `loop pr <project> A-0NN "Title"`, which pushes the branch and opens a PR (a draft if the item didn't pass). Never merge it: that's the user's.
 

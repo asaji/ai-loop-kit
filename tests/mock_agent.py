@@ -43,6 +43,10 @@ def m(pat):
 
 files, appends, text = {}, {}, 'done'
 
+if '# Step: respond to the audit' in prompt:
+    with open(os.path.join(logdir, f'last-revise-{kind}.prompt'), 'w') as f:
+        f.write(prompt)
+
 if '# Independent audit — project setup' in prompt:
     text = '## Findings\n### F1 [SHOULD-FIX] vague done\n## Verdict\nMUST_FIX: 0\nVERDICT: PASS'
 elif '# Independent audit —' in prompt:

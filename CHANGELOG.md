@@ -4,6 +4,15 @@ This file records dated architectural decisions, bug fixes, and changes for both
 
 > **Instruction for AI Agents:** Whenever you modify this repository, append a new dated section (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) at the top of the log below documenting which agent/model made the changes, what changed, and why.
 
+## 2026-12-22 — Claude Code (Opus 5.6) — Builders reread the item before every revision
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.6
+- `prompts/code-revise.md` and `prompts/author-revise.md` now tell the builder to read the whole item in AGENDA.md again, treat every point not done yet like an audit finding, and answer each one in the response file.
+- `bin/loop`: an agent that gets its material in the prompt (Antigravity) now also gets AGENDA.md when it revises a report. Before, it only had it for the first draft.
+- Playbooks: the orchestrator adds findings from its own checks to the item before the next build; `--note` stays for the user's own direction.
+- `tests/smoke.sh`: a check for code revisions and one for Antigravity revising a report; both fail on the old version.
+- Why: in a real code project, findings the orchestrator added to the item between rounds were skipped twice, because the revision step only mentioned the audit. Each time it cost an audit round.
+
 ## 2026-12-21 — Claude Code (Opus 5.6) — Code projects, stage 1 (supervised)
 - **Agent / Tool:** Claude Code
 - **Model:** Claude Opus 5.6

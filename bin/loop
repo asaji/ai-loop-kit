@@ -554,7 +554,7 @@ author_step() { # [direction] ; sets AUTHOR_BLOCKED
       render "$rules" "$revise"
       if ! agent_writes_files "$agent"; then
         printf '\n# Project files\n'
-        embed BRIEF.md; embed ASSUMPTIONS.md; embed DECISIONS.md
+        embed BRIEF.md; embed ASSUMPTIONS.md; embed AGENDA.md; embed DECISIONS.md
         embed "$report"
         if [ "$round" -ge 2 ]; then embed "$(response_file "$item" $((round - 1)))"; fi
         embed "$P_LAST_REVIEW"
