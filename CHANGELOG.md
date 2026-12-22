@@ -9,7 +9,9 @@ This file records dated architectural decisions, bug fixes, and changes for both
 - **Model:** Claude Opus 5.6
 - New project type for changing an existing app: `newloop --type code --repo <app> --check "<tests>"`. One worker builds on a branch in a private git worktree, the loop commits and runs the check command, the other worker audits the diff. An item can't pass while its checks fail. New `lib/code.sh`, `prompts/_rules-code.md`, `code-draft.md`, `code-revise.md`, `code-review.md`, `playbooks/crosscheck-code.md`, and `loop pr` (pushes and opens a PR; never merges).
 - Major decisions (dependencies, data, login, architecture, deployment, weakened tests, scope) must go to the user through the orchestrator; the auditor treats unapproved ones as must-fix, and `loop build` lists changed files that often involve one.
+- Direction given with `loop build --note` is saved per round and shown to the auditor, so it can tell what the user approved (a real run showed the auditor could not).
 - Supervised only: unattended commands refuse code projects. The check command runs agent-written code without a sandbox, which needs a decision before unattended runs are allowed.
+- Tested for real on throwaway apps: Claude and Codex each building and auditing, one revision round each way, and an Antigravity audit. `loop pr` has only run against a stand-in `gh`.
 - README now says where projects are created.
 - Fixed: a failed `codex exec` (signed out, timed out) was treated as success, so a failed revision could go unnoticed. Found in a real run.
 - `tests/smoke.sh` runs its four parts in parallel, each in its own temporary folder; `smoke.sh code` runs one part.

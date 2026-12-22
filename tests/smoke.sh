@@ -170,8 +170,9 @@ check "the other worker audited the diff" "grep -q 'REVIEWER=Codex' '$T/review1.
 check "auditor's stray edit removed" "[ \"\$(cat '$W/app.txt')\" = broken ]"
 check "can't close as pass without a PASS" "! '$L' finish-item . pass >/dev/null 2>&1"
 check "can't open a PR before closing" "! PATH='$T/bin:$PATH' '$L' pr . A-001 'Fix' >/dev/null 2>&1"
-"$L" build . >"$T/build2.out" 2>/dev/null
+"$L" build . --note "Use the blue button" >"$T/build2.out" 2>/dev/null
 "$L" review . >"$T/review2.out" 2>/dev/null
+check "auditor sees the user's direction" "grep -q 'Use the blue button' '$T/last-audit.prompt'"
 check "fixed, checked and passed in round 2" "grep -q 'CHECKS=pass' '$T/build2.out' && grep -q 'VERDICT=PASS' '$T/review2.out'"
 "$L" finish-item . pass >/dev/null 2>&1
 PATH="$T/bin:$PATH" "$L" pr . A-001 "Fix the app" >/dev/null 2>&1

@@ -584,6 +584,7 @@ author_step() { # [direction] ; sets AUTHOR_BLOCKED
       ;;
   esac
   if is_code; then
+    code_record_direction "$item" "$next" "${1:-}"
     code_checks "$item" "$next"
     git_commit "$item r$next: checks $(code_checks_result "$item" "$next")"
   fi

@@ -10,6 +10,7 @@
 is_code() { [ "${TYPE:-research}" = code ]; }
 
 item_branch() { printf 'loop/%s-%s' "$(slugify "$PNAME")" "$(lc "$1")"; }
+direction_file() { printf 'reviews/%s-r%s-direction.md' "$(lc "$1")" "$2"; } # item round
 checks_file() { printf 'reviews/%s-r%s-checks.md' "$(lc "$1")" "$2"; } # item round
 
 # Git in the worktree. Hooks are off: they can live in the app's files,
@@ -121,11 +122,26 @@ code_checks_result() { # item round
   printf '%s' "${r:-missing}"
 }
 
+# Keep the user's direction for a round (loop build --note), so the auditor
+# can tell what the user asked for. Written after the builder has finished,
+# so the builder can't supply its own.
+code_record_direction() { # item round direction
+  local f
+  f="$P/$(direction_file "$1" "$2")"
+  rm -f "$f"
+  [ -n "$3" ] || return 0
+  printf '# Direction from the user — %s, round %s\n\n%s\n' "$1" "$2" "$3" >"$f"
+}
+
 # The change under audit, for the auditor's prompt.
 code_embed_change() { # item round
-  local base max=200000 size s
+  local base max=200000 size s r=1
   base=$(code_base)
   s=$(code_sensitive_files)
+  while [ "$r" -le "$2" ]; do
+    embed "$(direction_file "$1" "$r")"
+    r=$((r + 1))
+  done
   embed "$(checks_file "$1" "$2")"
   printf '\n# Files the loop flagged as possibly needing the user'"'"'s approval\n%s\n' "${s:-None.}"
   printf '\n# Changed files\n'
