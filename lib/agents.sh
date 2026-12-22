@@ -10,10 +10,10 @@
 #   read   the agent answers in text and must not change files (audits).
 #   write  the agent's job is to change project files (plan, draft,
 #          revise, close, summary). Claude and Codex edit the files
-#          themselves. Antigravity's headless mode can't be trusted to
-#          edit files unattended, so it answers with whole files between
-#          markers and the loop writes them (only the files that step is
-#          allowed to change; see apply_file_blocks).
+#          themselves, and so does Antigravity when it builds code (see
+#          agy_settings). In research projects Antigravity answers with
+#          whole files between markers and the loop writes them (only the
+#          files that step is allowed to change; see apply_file_blocks).
 
 # shellcheck disable=SC2034  # used by bin/loop
 AGENTS_KNOWN="claude codex agy"
@@ -47,10 +47,23 @@ agent_installed() {
   command -v "$b" >/dev/null 2>&1
 }
 
-# Agents that edit files themselves in write mode.
+# Agents that can build in code projects. A custom AGY_CMD only prints
+# text, so it can't.
+agent_builds_code() {
+  case $1 in
+    claude|codex) return 0 ;;
+    agy) [ -z "$AGY_CMD" ] ;;
+    *) return 1 ;;
+  esac
+}
+
+# Agents that edit files themselves in write mode, in this project.
 agent_writes_files() {
-  case $1 in claude|codex) return 0 ;; esac
-  return 1
+  case $1 in
+    claude|codex) return 0 ;;
+    agy) is_code && agent_builds_code agy ;;
+    *) return 1 ;;
+  esac
 }
 
 # The command that opens an agent interactively as the project's
@@ -77,7 +90,7 @@ agent_exec() {
   case $agent in
     claude) _exec_claude "$mode" "$pf" "$out" "$secs" || rc=1 ;;
     codex) _exec_codex "$mode" "$pf" "$out" "$secs" || rc=1 ;;
-    agy) _exec_agy "$pf" "$out" "$secs" || rc=1 ;;
+    agy) _exec_agy "$mode" "$pf" "$out" "$secs" || rc=1 ;;
     *) log "Unknown agent '$agent'"; return 1 ;;
   esac
   code_guard_restore
@@ -123,24 +136,70 @@ _exec_codex() {
   return "$rc"
 }
 
+agy_has_settings() {
+  with_timeout 10 "$AGY_BIN" --help </dev/null 2>&1 | grep -E '^ *--settings' >/dev/null
+}
+
+# Permission rules for one Antigravity run, as JSON. read: no file changes,
+# no shell. write: edits inside the project folder only, no shell, and not
+# the files that decide what the loop runs or which repo it commits to.
+agy_settings() { # read|write
+  MODE=$1 PROJECT=$P perl -e '
+    my $p = $ENV{PROJECT};
+    $p =~ s/(["\\])/\\$1/g;
+    my (@allow, @deny) = ();
+    if ($ENV{MODE} eq "write") {
+      @allow = ("write_file($p)", "read_file($p)");
+      @deny = ("command(*)", map { "write_file($p/$_)" } qw(project.env .git worktree/.git));
+    } else {
+      @deny = ("write_file(*)", "command(*)");
+    }
+    my $list = sub { join ",", map { "\"$_\"" } @_ };
+    printf "{\"permissions\":{\"allow\":[%s],\"deny\":[%s]}}", $list->(@allow), $list->(@deny);
+  '
+}
+
 # Antigravity CLI: prompt as an argument to -p. Known issue: print mode
 # can emit nothing when stdout isn't a terminal, so an empty answer is
 # retried once inside a pseudo-terminal. AGY_CMD replaces agy entirely
-# with any command that reads the prompt on stdin and prints the answer.
+# with any command that reads the prompt on stdin and prints the answer
+# (the permission rules below don't apply to it).
+#
+# Without rules, print mode runs shell commands and writes anywhere without
+# asking, so every run gets its own (--settings: this run only, the user's
+# settings file is not changed). Deny rules win over the user's own allow
+# rules. An agy without --settings is refused.
 _exec_agy() {
-  local pf=$1 out=$2 secs=$3 prompt margs eargs
+  local mode=$1 pf=$2 out=$3 secs=$4 prompt margs eargs extra
   if [ -n "$AGY_CMD" ]; then
     (cd "$P" && with_timeout "$secs" bash -c "$AGY_CMD" <"$pf" >"$out" 2>"$out.err") || true
     has_text "$out"
     return
   fi
-  prompt=$(cat "$pf")
+  if ! agy_has_settings; then
+    log "This Antigravity CLI has no --settings option, so the loop can't limit what it may change. Update it: agy update"
+    return 1
+  fi
   margs=()
-  eargs=()
+  eargs=(--settings "$(agy_settings "$mode")")
+  if [ "$mode" = write ]; then
+    eargs+=(--mode accept-edits)
+    prompt="$(cat "$pf")
+
+Your tools in this run: you can read and edit files inside the current folder only. You can't run shell commands; the loop runs the checks after you finish. Trying to write anywhere else ends the run."
+  else
+    prompt="$(cat "$pf")
+
+Your tools in this run: you can't change files or run shell commands. Reply with text only."
+  fi
   if [ -n "$AGY_MODEL_ARGS" ]; then read -r -a margs <<<"$AGY_MODEL_ARGS"; fi
-  if [ -n "$AGY_EXTRA_ARGS" ]; then read -r -a eargs <<<"$AGY_EXTRA_ARGS"; fi
+  if [ -n "$AGY_EXTRA_ARGS" ]; then read -r -a extra <<<"$AGY_EXTRA_ARGS"; eargs+=("${extra[@]}"); fi
   (cd "$P" && with_timeout "$secs" "$AGY_BIN" -p "$prompt" ${margs[@]+"${margs[@]}"} ${eargs[@]+"${eargs[@]}"} \
      >"$out" 2>"$out.err" </dev/null) || true
+  if grep 'auto-denied' "$out.err" >/dev/null 2>&1; then
+    log "Antigravity stopped: it tried something this step doesn't allow (see the .out.err file)."
+    return 1
+  fi
   if ! has_text "$out"; then
     log "Antigravity printed nothing; retrying inside a pseudo-terminal."
     if is_macos; then
