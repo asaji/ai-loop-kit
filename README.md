@@ -38,7 +38,7 @@ Then say **"start a loop"**. The agent (following [playbooks/start.md](playbooks
 - the project's name, and an optional folder of existing material to start from;
 - which two agents should be the **workers**;
 - which agent should be the **orchestrator** (default: the one you opened);
-- whether the workers **alternate** writer/auditor roles every item (default) or keep **fixed** roles;
+- your **building mode**: the workers take turns (`alternate`), one builds and the other audits (`fixed`), or you pick for each item (`ask`);
 - the first time only: what keeps it running (**Rex**, launchd or a terminal), whether you want **phone alerts** (ntfy; off by default), an export folder for finished results, and specific models if you want them.
 
 It creates the project, drafts the brief with you (the **intake**: main question, definition of done, assumptions, first agenda items), has a worker audit that setup, and asks you to approve it. Then `loop start <name>` opens the project's Rex session:
@@ -70,9 +70,10 @@ Or say "start a loop" and tell the agent it's for an app. For each item:
 - The builder (one of your two workers) makes the change. The loop commits it and runs your check command.
 - The other worker audits the diff. **An item passes only if the audit passes and the checks don't fail.**
 - **Major decisions come to you** through the orchestrator: new dependencies, database changes, login or personal data, architecture, deployment, weakened tests.
+- For an app with a web page, turn on **browser tests** and the loop opens it in real headless Chrome after every build, at desktop and phone size. The round fails on console errors, files that don't load, a blank page, or a failing test that the builder wrote in the app's `browser-tests/` folder. You also get screenshots. It needs Chrome and Node 20, and no packages in your app: `loop set <project> BROWSER_PAGE=web/index.html`, or a `http://localhost:PORT/` address plus `BROWSER_SERVE="<command that starts it>"`.
 - When it's done, you can have it open a pull request (`loop pr`). It never merges.
 
-Code projects are supervised only for now (`loop start` refuses them). The check and setup commands run on your machine with your normal permissions, **not in a sandbox**, on code the agents just wrote. Use them only on apps where that's acceptable, and keep real credentials out of the environment you run the loop from.
+Code projects are supervised only for now (`loop start` refuses them). The check, setup and server commands and the browser tests run on your machine with your normal permissions, **not in a sandbox**, on code the agents just wrote. Use them only on apps where that's acceptable, and keep real credentials out of the environment you run the loop from.
 
 ## Talking to the loop
 
@@ -115,7 +116,7 @@ Answer through the orchestrator, or type after `- Answer:` yourself (on the Mac,
 
 ## Settings
 
-- **Per project** (`project.env`, or `loop set`): `ORCHESTRATOR`, `WORKER_A`, `WORKER_B` (`claude` / `codex` / `agy`), `ROLES` (`alternate` / `fixed`), `AUTONOMY` (propose / scoped / open), `MAX_ROUNDS` (3), `MAX_ITEMS_PER_DAY` (6), `MAX_DEPTH` (2), `SUMMARY_EVERY` (3), `TICK_MINUTES` (30).
+- **Per project** (`project.env`, or `loop set`): `ORCHESTRATOR`, `WORKER_A`, `WORKER_B` (`claude` / `codex` / `agy`), `ROLES` (`alternate` / `fixed` / `ask`), `AUTONOMY` (propose / scoped / open), `MAX_ROUNDS` (3), `MAX_ITEMS_PER_DAY` (6), `MAX_DEPTH` (2), `SUMMARY_EVERY` (3), `TICK_MINUTES` (30).
 - **Kit-wide** (`config/kit.env`, or `loop config`): projects folder, default team, `HEARTBEAT` (`rex` / `launchd` / `terminal`), models and labels per agent, time limits, `NOTIFY` (`none` / `ntfy`) with quiet hours and digests, GitHub behaviour, `EXPORT_DIR`.
 
 ### What keeps it running
@@ -182,6 +183,7 @@ ai-loop-kit/
 │   ├── common.sh             # settings, logging, notifications (bash 3.2 compatible)
 │   ├── agents.sh             # how claude / codex / agy are called
 │   ├── rex.sh                # Rex status and session layout
+│   ├── browser.mjs           # browser tests in headless Chrome (loop browser)
 │   ├── watch.sh · watch.pl    # the live view (loop watch)
 │   └── code.sh               # code projects: worktree, checks, diff
 ├── config/kit.env.example    # kit settings (install.sh makes config/kit.env)

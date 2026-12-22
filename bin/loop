@@ -60,6 +60,7 @@ Supervised steps (used by the orchestrator: intake and crosscheck playbooks)
   loop set-current   [project] <ITEM> <REPORT> [--builder A|B]
   loop build         [project] [--note "direction"]   The builder writes/revises the current item
   loop review        [project]   The other worker audits the current item
+  loop browser       [project]   Code projects: run the browser tests now (also run after every build)
   loop finish-item   [project] <pass|maxrounds>
   loop pr            [project] <ITEM> "Title"   Code projects: push the item's branch, open a PR
   loop commit        [project] <message>
@@ -106,12 +107,14 @@ load_settings() {
   agent_valid "$WORKER_A" || WORKER_A=claude
   agent_valid "$WORKER_B" || WORKER_B=agy
   ROLES=$(kv_get "$e" ROLES alternate)
-  case $ROLES in alternate|fixed) ;; *) ROLES=alternate ;; esac
+  case $ROLES in alternate|fixed|ask) ;; *) ROLES=alternate ;; esac
   TYPE=$(kv_get "$e" TYPE research)
   REPO=$(kv_get "$e" REPO "")
   BASE_BRANCH=$(kv_get "$e" BASE_BRANCH main)
   SETUP_CMD=$(kv_get "$e" SETUP_CMD "")
   CHECK_CMD=$(kv_get "$e" CHECK_CMD "")
+  BROWSER_PAGE=$(kv_get "$e" BROWSER_PAGE "")
+  BROWSER_SERVE=$(kv_get "$e" BROWSER_SERVE "")
   CHECK_TIMEOUT_SEC=$(int_setting CHECK_TIMEOUT_SEC 900)
 }
 
@@ -149,7 +152,9 @@ item_builder() {
 }
 
 # Who builds the next item: worker A always (ROLES=fixed), or A and B by
-# turns (ROLES=alternate), counted over the items planned so far.
+# turns (ROLES=alternate), counted over the items planned so far. With
+# ROLES=ask the user picks for each supervised item (cmd_set_current);
+# unattended runs have nobody to ask, so they take turns.
 next_builder() {
   local n
   if [ "$ROLES" = fixed ]; then printf 'A'; return; fi
@@ -161,6 +166,21 @@ next_builder() {
     n=$(awk -F'\t' '$2 == "planned"' "$P/.loop/history.tsv" | wc -l | tr -d ' ')
   fi
   if [ $((n % 2)) -eq 0 ]; then printf 'A'; else printf 'B'; fi
+}
+
+# The building mode in plain words, for the user.
+building_mode() {
+  local b
+  if [ "$ROLES" = ask ]; then printf 'you choose the builder for each item'; return; fi
+  b=$(next_builder)
+  if [ "$ROLES" = fixed ]; then printf '%s always builds, %s audits' \
+    "$(agent_label "$WORKER_A")" "$(agent_label "$WORKER_B")"; return; fi
+  if is_code && { ! agent_builds_code "$WORKER_A" || ! agent_builds_code "$WORKER_B"; }; then
+    printf '%s builds, %s can only audit' "$(agent_label "$(worker_agent "$b")")" "$(agent_label "$(worker_agent "$(other_role "$b")")")"
+    return
+  fi
+  printf 'the workers take turns; next: %s builds, %s audits' \
+    "$(agent_label "$(worker_agent "$b")")" "$(agent_label "$(worker_agent "$(other_role "$b")")")"
 }
 
 valid_item() { grep -Eq '^A-[0-9]{1,4}$' <<<"$1"; }
@@ -513,7 +533,7 @@ plan_step() { # sets NEXT_NONE when there is nothing left to do
 author_step() { # [direction] ; sets AUTHOR_BLOCKED
   AUTHOR_BLOCKED=""
   local item report round next st role agent label pf
-  local rules=_rules draft=author-draft revise=author-revise
+  local rules=_rules draft=author-draft revise=author-revise extra=""
   local -a allowed
   item=$(cur_get ITEM)
   report=$(cur_get REPORT)
@@ -537,10 +557,11 @@ author_step() { # [direction] ; sets AUTHOR_BLOCKED
     agent_builds_code "$agent" || { log "$label can't build code (it only audits)."; return 1; }
     code_ensure_worktree "$item" || return 1
     rules=_rules-code draft=code-draft revise=code-revise
+    if [ -n "$BROWSER_PAGE" ]; then extra=_browser-tests; export P_BROWSER_PAGE=$BROWSER_PAGE; fi
   fi
   if [ "$round" -eq 0 ]; then
     {
-      render "$rules" "$draft"
+      render "$rules" "$draft" ${extra:+"$extra"}
       if ! agent_writes_files "$agent"; then
         printf '\n# Project files\n'
         embed BRIEF.md; embed ASSUMPTIONS.md; embed AGENDA.md; embed DECISIONS.md; embed SUMMARY.md
@@ -557,7 +578,7 @@ author_step() { # [direction] ; sets AUTHOR_BLOCKED
     P_LAST_CHECKS=$(checks_file "$item" "$round")
     allowed+=("$P_RESPONSE_FILE")
     {
-      render "$rules" "$revise"
+      render "$rules" "$revise" ${extra:+"$extra"}
       if ! agent_writes_files "$agent"; then
         printf '\n# Project files\n'
         embed BRIEF.md; embed ASSUMPTIONS.md; embed AGENDA.md; embed DECISIONS.md
@@ -986,10 +1007,12 @@ cmd_status_inner() {
   printf '\nProject:   %s\nFolder:    %s\nStatus:    %s | heartbeat: %s\n' "$PNAME" "$P" "$(get_status)" "$hb"
   printf 'Team:      orchestrator %s | worker A %s | worker B %s | roles: %s\n' \
     "$(agent_label "$ORCHESTRATOR")" "$(agent_label "$WORKER_A")" "$(agent_label "$WORKER_B")" "$ROLES"
+  printf 'Mode:      %s\n' "$(building_mode)"
   printf 'Limits:    autonomy %s | rounds/item %s | items/day %s | max depth %s | every %s min\n' \
     "$AUTONOMY" "$MAX_ROUNDS" "$MAX_ITEMS_PER_DAY" "$MAX_DEPTH" "$TICK_MINUTES"
   if is_code; then
     printf 'App:       %s (base %s)\nChecks:    %s\n' "$REPO" "$BASE_BRANCH" "${CHECK_CMD:-none set (loop set CHECK_CMD=...)}"
+    printf 'Browser:   %s\n' "${BROWSER_PAGE:-no browser tests (loop set BROWSER_PAGE=...)}"
     if [ -n "$item" ]; then printf 'Branch:    %s\n' "$(item_branch "$item")"; fi
   fi
   if [ -n "$item" ]; then
@@ -1193,6 +1216,9 @@ cmd_set_current() {
   valid_item "$item" || die "ITEM must look like A-012"
   valid_report "$report" || die "REPORT must look like reports/a-012-short-slug.md"
   [ -z "$(cur_get ITEM)" ] || die "item $(cur_get ITEM) is already in progress"
+  if [ -z "$builder" ] && [ "$ROLES" = ask ]; then
+    die "ask the user who builds $item, then add --builder A ($(agent_label "$WORKER_A")) or --builder B ($(agent_label "$WORKER_B"))"
+  fi
   case $builder in A|B) ;; '') builder=$(next_builder) ;; *) die "--builder must be A or B" ;; esac
   if is_code; then
     agent_builds_code "$(worker_agent "$builder")" ||
@@ -1307,15 +1333,18 @@ cmd_set() {
     case $key in
       ORCHESTRATOR|WORKER_A|WORKER_B)
         agent_valid "$val" || die "$key must be one of: $AGENTS_KNOWN" ;;
-      ROLES) case $val in alternate|fixed) ;; *) die "ROLES must be alternate or fixed" ;; esac ;;
+      ROLES) case $val in alternate|fixed|ask) ;; *) die "ROLES must be alternate, fixed or ask" ;; esac ;;
       AUTONOMY) case $val in propose|scoped|open) ;; *) die "AUTONOMY must be propose, scoped or open" ;; esac ;;
       MAX_ROUNDS|MAX_ITEMS_PER_DAY|MAX_DEPTH|SUMMARY_EVERY|TICK_MINUTES)
         case $val in ''|*[!0-9]*) die "$key must be a whole number" ;; esac ;;
-      BASE_BRANCH|SETUP_CMD|CHECK_CMD|CHECK_TIMEOUT_SEC)
+      BASE_BRANCH|SETUP_CMD|CHECK_CMD|CHECK_TIMEOUT_SEC|BROWSER_PAGE|BROWSER_SERVE)
         is_code || die "$key is only for code projects"
         code_setting_valid "$val" || die "$key can't contain double quotes, backslashes, # or line breaks (put a longer command in a script in the app)"
         if [ "$key" = BASE_BRANCH ]; then
           repo_git show-ref --verify --quiet "refs/heads/$val" || die "no branch '$val' in $REPO"
+        fi
+        if [ "$key" = BROWSER_PAGE ]; then
+          browser_page_valid "$val" || die "BROWSER_PAGE must be a file in the app (e.g. web/index.html) or http://localhost:PORT/..."
         fi
         if [ "$key" = CHECK_TIMEOUT_SEC ]; then
           case $val in ''|*[!0-9]*) die "$key must be a whole number" ;; esac
@@ -1325,6 +1354,10 @@ cmd_set() {
     kv_set "$P/project.env" "$key" "$val"
     changed="$changed $key=$val"
   done
+  load_settings
+  case $BROWSER_PAGE in
+    http*) [ -n "$BROWSER_SERVE" ] || echo "Note: also set BROWSER_SERVE, the command that starts the app on that port; browser tests fail without it." ;;
+  esac
   git_commit "Settings:$changed"
   touch "$P/.loop/wake"
   echo "Updated $PNAME:$changed"
@@ -1346,7 +1379,7 @@ kit_setting_valid() { # key value
       case $2 in ''|*[!0-9]*) return 1 ;; esac ;;
     PROJECTS_DIR|EXPORT_DIR|CLAUDE_MODEL|CODEX_MODEL|AGY_MODEL_ARGS|AGY_EXTRA_ARGS|CODEX_EXTRA_ARGS|\
     CLAUDE_LABEL|CODEX_LABEL|AGY_LABEL|NTFY_TOPIC|NTFY_SERVER|DIGEST_HOURS|GITHUB_OWNER|\
-    CLAUDE_BIN|CODEX_BIN|AGY_BIN|REX_BIN) ;;
+    CLAUDE_BIN|CODEX_BIN|AGY_BIN|REX_BIN|CHROME_BIN) ;;
     *) return 2 ;;
   esac
 }
@@ -1420,6 +1453,9 @@ cmd_doctor() {
   fi
   if rex_available; then printf 'Rex:          ok (%s)\n' "$(command -v "$REX_BIN")"
   else printf 'Rex:          not found (needed for HEARTBEAT=rex)\n'; fi
+  if ! browser_node >/dev/null; then printf 'Browser:      Node not found (needed for browser tests)\n'
+  elif v=$(CHROME_BIN="$CHROME_BIN" "$(browser_node)" "$KIT_HOME/lib/browser.mjs" --find); then printf 'Browser:      ok (%s)\n' "$v"
+  else printf 'Browser:      Chrome not found (needed for browser tests; loop config CHROME_BIN=...)\n'; fi
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then printf 'GitHub CLI:   signed in\n'
   else printf 'GitHub CLI:   not signed in (projects stay local)\n'; fi
   printf 'Heartbeat:    %s | Notify: %s | Projects: %s\n' "$HEARTBEAT" "$NOTIFY" "$PROJECTS_DIR"
@@ -1450,6 +1486,7 @@ case $cmd in
   review-intake) cmd_review_intake "$@" ;;
   set-current) cmd_set_current "$@" ;;
   finish-item) cmd_finish_item "$@" ;;
+  browser) cmd_browser "$@" ;;
   pr) cmd_pr "$@" ;;
   commit) cmd_commit "$@" ;;
   digest) cmd_digest "$@" ;;

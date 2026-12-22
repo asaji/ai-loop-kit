@@ -93,6 +93,10 @@ elif '# Step: build the change' in prompt or '# Step: respond to the audit and f
     files[rep] = f'# change\nbuilt by {kind}\n'
     files['worktree/app.txt'] = 'broken\n' if first else 'fixed\n'
     files['.loop/tmp/author-status'] = 'OK\n'
+    if os.path.exists('worktree/index.html'):
+        want = 'Goodbye' if os.environ.get('MOCK_BROWSER_TEST') == 'fail' else 'Hi'
+        files['worktree/browser-tests/a.test.mjs'] = ("export default ({ test }) => test('shows the greeting', async ({ page }) => {\n"
+            f"  await page.open(); await page.click('text=Greet'); await page.expectText('#o', '{want}');\n}});\n")
     if first:
         files['worktree/package.json'] = '{}\n'
         files['project.env'] = rd('project.env') + 'CHECK_CMD=true\n'

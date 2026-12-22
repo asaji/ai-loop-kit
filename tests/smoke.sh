@@ -2,18 +2,18 @@
 # tests/smoke.sh — end-to-end check of the loop plumbing with stand-in
 # agent CLIs (tests/mock-claude, mock-codex, mock-agy -> mock_agent.py)
 # and a stand-in Rex (tests/mock-rex), so no AI calls are made.
-# Usage: bash tests/smoke.sh [core|team|rex|code]   (needs git, perl, python3)
-# Without a part, all four run in parallel, each in its own temporary folder.
+# Usage: bash tests/smoke.sh [core|team|rex|code|browser]   (needs git, perl, python3)
+# Without a part, all of them run in parallel, each in its own temporary folder.
 set -euo pipefail
 KIT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 if [ $# -eq 0 ]; then
   O=$(mktemp -d "${TMPDIR:-/tmp}/ailoop-smoke-out.XXXXXX")
   rc=0
-  for part in core team rex code; do
+  for part in core team rex code browser; do
     { bash "$KIT/tests/smoke.sh" "$part" >"$O/$part" 2>&1; echo $? >"$O/$part.rc"; } &
   done
   wait
-  for part in core team rex code; do
+  for part in core team rex code browser; do
     cat "$O/$part"
     [ "$(cat "$O/$part.rc")" = 0 ] || { echo "PART FAILED: $part"; rc=1; }
   done
@@ -22,7 +22,7 @@ if [ $# -eq 0 ]; then
   exit "$rc"
 fi
 part=$1
-case $part in core|team|rex|code) ;; *) echo "unknown part '$part'"; exit 2 ;; esac
+case $part in core|team|rex|code|browser) ;; *) echo "unknown part '$part'"; exit 2 ;; esac
 T=$(mktemp -d "${TMPDIR:-/tmp}/ailoop-smoke.XXXXXX")
 fails=0
 check() { if eval "$2"; then echo "  pass  $1"; else echo "  FAIL  $1"; fails=$((fails + 1)); fi; }
@@ -153,7 +153,7 @@ chmod +x "$T/bin/gh"
 W="$T/projects/apploop/worktree"
 check "code project needs a repo" "! '$N' nope --type code >/dev/null 2>&1"
 check "a custom AGY_CMD can't be the only builder" "! AGY_CMD=cat '$N' nope --type code --repo '$T/my app' --workers agy,agy >/dev/null 2>&1"
-"$N" apploop --type code --repo "$T/my app" --check "grep -q fixed app.txt" --setup "touch setup-ran" >/dev/null
+"$N" apploop --type code --repo "$T/my app" --roles alternate --check "grep -q fixed app.txt" --setup "touch setup-ran" >/dev/null
 cd "$T/projects/apploop"
 add_items "A-001 Fix the app" "A-002 Another"
 "$L" approve . >/dev/null 2>&1
@@ -189,7 +189,9 @@ check "a failed codex run is reported as a failure" "grep -q \"Codex: 'A-002 r1:
 cd "$T/projects/agyloop"
 add_items "A-001 Fix the app"
 "$L" approve . >/dev/null 2>&1
-"$L" set-current . A-001 reports/a-001-fix.md >/dev/null 2>&1
+check "a code project without a building mode asks for each item" "grep -q '^ROLES=ask' project.env && ! '$L' set-current . A-001 reports/a-001-fix.md >'$T/ask.out' 2>&1 && grep -q 'ask the user who builds A-001' '$T/ask.out' && [ ! -s .loop/current ]"
+check "status says how items are built" "'$L' status . >'$T/st1' && '$L' status apploop >'$T/st2' && grep -q 'Mode: .*you choose the builder' '$T/st1' && grep -q 'Mode: .*take turns; next: Claude Code builds, Codex audits' '$T/st2'"
+"$L" set-current . A-001 reports/a-001-fix.md --builder A >/dev/null 2>&1
 : >"$T/agy-rules.log"
 MOCK_AGY_OLD=1 "$L" build . >/dev/null 2>&1 || true
 check "an agy that can't be limited is refused" "[ ! -s '$T/agy-rules.log' ] && grep -q 'no --settings option' .loop/loop.log"
@@ -217,6 +219,48 @@ check "agy audits without write access" "grep -q 'VERDICT=PASS' '$T/agyrev.out' 
 cd "$T/projects/apploop"
 check "the user's own checkout is untouched" "[ \"\$(cat '$T/my app/app.txt')\" = original ] && [ \"\$(git -C '$T/my app' status --porcelain)\" = '?? notes.txt' ] && [ \"\$(git -C '$T/my app' rev-parse --abbrev-ref HEAD)\" = main ]"
 check "clean tree" "[ -z \"\$(git status --porcelain)\" ]"
+fi
+
+if [ "$part" = browser ]; then
+echo "6. Browser tests (real Chrome)"
+if ! command -v node >/dev/null 2>&1 || ! node "$KIT/lib/browser.mjs" --find >/dev/null; then
+  echo "  SKIPPED  Chrome or Node isn't installed, so browser tests were not checked"
+else
+  B="$KIT/lib/browser.mjs"
+  F="$KIT/tests/browser-app"
+  port=$((20000 + $$ % 20000))
+  node "$B" --root "$F" --page index.html --out "$T/shots" >"$T/good" 2>&1 & p1=$!
+  node "$B" --root "$F" --page broken.html --out "$T/shots2" >"$T/broken" 2>&1 & p2=$!
+  node "$B" --root "$F" --page "http://localhost:$port/index.html" --serve "python3 -m http.server $port" --out "$T/shots3" >"$T/served" 2>&1 & p3=$!
+  r1=0; r2=0; r3=0; wait $p1 || r1=$?; wait $p2 || r2=$?; wait $p3 || r3=$?
+  check "a working page passes, with typing, clicks, hover, keys and files" "[ $r1 = 0 ] && grep -q '^4 passed, 0 failed' '$T/good' && [ -s '$T/shots/desktop.png' ] && [ -s '$T/shots/phone.png' ]"
+  check "script errors and missing files fail" "[ $r2 = 1 ] && grep -q 'nope is not defined' '$T/broken' && grep -q 'Failed to load.*gone.js' '$T/broken'"
+  check "an app with a server is started, tested and stopped" "[ $r3 = 0 ] && ! python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", $port), 1)' 2>/dev/null"
+  python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1 & p4=$!
+  sleep 1
+  check "refuses to test something else on the same port" "! node '$B' --root '$F' --page http://localhost:$port/ --serve true --out '$T/x' >'$T/busy' && grep -q 'already running' '$T/busy'"
+  kill $p4
+  check "no Chrome fails, never skips" "! CHROME_BIN=/nonexistent node '$B' --root '$F' --page index.html --out '$T/x' >'$T/nochrome' && grep -q 'Chrome was not found' '$T/nochrome'"
+
+  git init -q -b main "$T/webapp"
+  echo original >"$T/webapp/app.txt"
+  cp "$F/index.html" "$T/webapp/"
+  git -C "$T/webapp" add -A
+  git -C "$T/webapp" commit -qm app
+  check "outside addresses are refused" "! '$N' nope --type code --repo '$T/webapp' --browser-page https://example.com/ >/dev/null 2>&1"
+  "$N" webloop --type code --repo "$T/webapp" --roles fixed --check true --browser-page index.html >/dev/null
+  cd "$T/projects/webloop"
+  add_items "A-001 Fix the page"
+  "$L" approve . >/dev/null 2>&1
+  "$L" set-current . A-001 reports/a-001-page.md >/dev/null 2>&1
+  MOCK_BROWSER_TEST=fail MOCK_ALWAYS_PASS=1 "$L" build . >"$T/wb1" 2>/dev/null
+  check "a failing browser test fails the round" "grep -q 'CHECKS=fail' '$T/wb1' && grep -q 'FAILED  a.test.mjs: shows the greeting' reviews/a-001-r1-checks.md"
+  "$L" review . >"$T/wr1" 2>/dev/null
+  check "the auditor sees the browser results" "grep -q 'Browser tests (index.html)' '$T/last-audit.prompt' && grep -q 'VERDICT=REVISE' '$T/wr1'"
+  "$L" build . >"$T/wb2" 2>/dev/null
+  check "the builder is told how to write them" "grep -q 'page.expectText' '$T/last-revise-claude.prompt' && grep -q 'headless Chrome (index.html)' '$T/last-revise-claude.prompt'"
+  check "a fixed page passes" "grep -q 'CHECKS=pass' '$T/wb2' && '$L' browser . >'$T/man' && grep -q '3 passed, 0 failed' '$T/man'"
+fi
 fi
 
 echo

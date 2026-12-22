@@ -4,6 +4,16 @@ This file records dated architectural decisions, bug fixes, and changes for both
 
 > **Instruction for AI Agents:** Whenever you modify this repository, append a new dated section (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) at the top of the log below documenting which agent/model made the changes, what changed, and why.
 
+## 2026-12-22 — Claude Code (Opus 5.6) — The orchestrator asks for the building mode; browser tests
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.6
+- `playbooks/crosscheck-code.md`: before the first item of a conversation the orchestrator interviews the user about the building mode (take turns, one builds, ask every item) and the two workers, and applies the answer. `start.md` asks the same at setup.
+- New `ROLES=ask`: `loop set-current` refuses to start an item until the user has picked a builder. It is the default for code projects created without `--roles`. Unattended runs can't ask, so they alternate.
+- `loop status` has a Mode line that says in plain words who builds next.
+- **Browser tests** for code projects: with `BROWSER_PAGE` set (and `BROWSER_SERVE` for an app with a server), the loop opens the app in real headless Chrome after every build, at desktop and phone size, and fails the round on console errors, failed loads, a blank page, or a failing test in the app's `browser-tests/*.test.mjs`, which the builder writes. Screenshots go to `.loop/tmp/browser/`. New `lib/browser.mjs` (Node 20+ and Chrome, no packages), `prompts/_browser-tests.md`, `loop browser`, `CHROME_BIN`; `loop doctor` and `loop status` show it. A missing Chrome or Node fails the round instead of skipping. If something already runs on the test port, it fails rather than test the wrong copy.
+- `tests/smoke.sh`: `ROLES=ask` and the Mode line; a new `browser` part with real Chrome (skipped with a message where Chrome or Node is missing).
+- Why: the user wants to be asked how things are built. In their first code project, several problems were only found by opening the page by hand.
+
 ## 2026-12-22 — Claude Code (Opus 5.6) — Live view of the agents (`loop watch`)
 - **Agent / Tool:** Claude Code
 - **Model:** Claude Opus 5.6

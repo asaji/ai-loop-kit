@@ -16,11 +16,11 @@ Run `bin/loop doctor` and read it.
 ## 3. Ask the setup questions
 Ask everything in **one message** (or with your structured question tool if you have one). Give each question its default so the user can answer "defaults" or just the ones they care about. Offer only agents that doctor shows as installed.
 
-For the project, first settle the **type** if it isn't obvious: a **research** question (default), or **code**, changes to an existing app. For code, ask for the app's folder (a git repo) and its test command; the workers default to `claude` + `codex`; any two of the three agents can build and audit. Code projects run supervised only for now: skip the heartbeat question, and after the intake use `playbooks/crosscheck-code.md` instead of section 6.
+For the project, first settle the **type** if it isn't obvious: a **research** question (default), or **code**, changes to an existing app. For code, ask for the app's folder (a git repo), its test command and, if it has a web page, whether they want automated browser tests ("Browser tests" in `playbooks/crosscheck-code.md`); the workers default to `claude` + `codex`; any two of the three agents can build and audit. Code projects run supervised only for now: skip the heartbeat question, and after the intake use `playbooks/crosscheck-code.md` instead of section 6.
 1. **Name** (short, e.g. `sp-finance`) and, optionally, **a folder of existing material** to copy into `sources/` (originals are left untouched).
 2. **The two workers** that write and audit each other's work. Default: two *different* agents (different companies' models catch more of each other's mistakes), e.g. `claude` + `agy`, or `claude` + `codex`.
 3. **The orchestrator** (plans, closes items, keeps the summary, and is the agent they'll talk to). Default: you.
-4. **Roles**: `alternate` (default: the workers swap writer/auditor every item) or `fixed` (worker A always writes).
+4. **Building mode**, in plain words: **take turns** (`alternate`: the workers swap writer/auditor every item; default for research), **one builds, the other audits** (`fixed`: worker A always writes; ask which one), or **ask me every item** (`ask`; supervised runs only). For code, always ask this one: don't apply a default the user hasn't seen. If they answer "defaults", use `alternate` and tell them.
 
 Only on the first setup (doctor or `bin/loop config` shows the defaults untouched and no `SETUP_DONE=1` in config/kit.env), or if they ask:
 5. **Heartbeat** (what keeps it running): `rex` (default if Rex is installed: a Rex session with the orchestrator, the heartbeat and both workers, reachable from the Rex iPhone app), `launchd` (macOS background job, survives reboots, no session), or `terminal` (a terminal you keep open).
@@ -30,7 +30,7 @@ Only on the first setup (doctor or `bin/loop config` shows the defaults untouche
 
 ## 4. Apply the answers
 - Kit-wide answers: `bin/loop config HEARTBEAT=rex NOTIFY=none EXPORT_DIR="/path" SETUP_DONE=1` (plus `CLAUDE_MODEL=…`, `CODEX_MODEL=…`, `AGY_MODEL_ARGS="--model …"`, `AGY_LABEL="Gemini 4 Neon"` as needed). If they chose ntfy, show the topic (`grep NTFY_TOPIC config/kit.env`), ask them to subscribe in the ntfy app, then run `bin/loop notify-test`.
-- The project: `bin/newloop <name> --orchestrator <agent> --workers <A>,<B> --roles <alternate|fixed> [--from "<folder>"]`. For code add `--type code --repo "<app folder>" --check "<test command>"` (optional: `--setup "<install command>"`, `--base <branch>`).
+- The project: `bin/newloop <name> --orchestrator <agent> --workers <A>,<B> --roles <alternate|fixed|ask> [--from "<folder>"]`. For code add `--type code --repo "<app folder>" --check "<test command>"` (optional: `--setup "<install command>"`, `--base <branch>`, and for browser tests `--browser-page <file or http://localhost:PORT/>` with `--browser-serve "<command>"` if the app needs a server).
 
 ## 5. Intake
 The project starts as a draft. Offer two ways to do the intake (drafting BRIEF, ASSUMPTIONS, AGENDA and the first questions, then an audit by a worker):

@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>t</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline'">
+<label>Name <input id=n></label><input type=date id=d><select id=s><option value=a>Apple</option><option value=b>Bean</option></select>
+<button id=b>Greet</button><p id=o></p><input type=file id=f><div id=h style="width:50px;height:20px">hov</div><p id=k></p>
+<script>const $=(i)=>document.getElementById(i);$('b').onclick=()=>{$('o').textContent=`Hi ${$('n').value} ${$('s').value} ${$('d').value}`;localStorage.x=1};
+$('f').onchange=()=>$('o').textContent=$('f').files[0].name;$('h').onmouseenter=()=>$('o').textContent='hovered';document.onkeydown=(e)=>$('k').textContent=(e.shiftKey?'S+':'')+e.key</script>
