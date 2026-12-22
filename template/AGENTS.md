@@ -7,6 +7,7 @@ This is an ai-loop-kit project (kit: `{{KIT_HOME}}`). Whichever agent the user o
 2. `ORCHESTRATOR=` in project.env names the agent that runs the orchestrator's unattended steps. If that isn't you, tell the user in one line and offer `loop set . ORCHESTRATOR=<your agent>`; either way you can still act as the orchestrator in this conversation.
 3. If the status is **draft**, the brief isn't set up yet: follow `{{KIT_HOME}}/playbooks/intake.md`.
 4. Otherwise follow `{{KIT_HOME}}/playbooks/orchestrator.md`. For one supervised item, follow `{{KIT_HOME}}/playbooks/crosscheck.md`.
+5. If project.env has `TYPE=code`, this project changes an app instead of writing reports. Use `{{KIT_HOME}}/playbooks/crosscheck-code.md` for items and `{{KIT_HOME}}/prompts/_rules-code.md` as the rules. Reports are change notes, and `worktree/` is the loop's private copy of the app. Major decisions always go to the user.
 
 ## 1. Project Overview
 A research project run by ai-loop-kit (created {{CREATED}}). An orchestrator agent plans the work and keeps the files in order; two worker agents take turns writing a report on one agenda item and auditing the other's report; the user answers questions and signs off. Who plays which part is set in `project.env` (`ORCHESTRATOR`, `WORKER_A`, `WORKER_B`, `ROLES`). The goal, scope and definition of done are in BRIEF.md.

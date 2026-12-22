@@ -4,6 +4,28 @@ This file records dated architectural decisions, bug fixes, and changes for both
 
 > **Instruction for AI Agents:** Whenever you modify this repository, append a new dated section (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) at the top of the log below documenting which agent/model made the changes, what changed, and why.
 
+## 2026-12-22 — Claude Code (Opus 5.6) — Builders reread the item before every revision
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.6
+- `prompts/code-revise.md` and `prompts/author-revise.md` now tell the builder to read the whole item in AGENDA.md again, treat every point not done yet like an audit finding, and answer each one in the response file.
+- `bin/loop`: an agent that gets its material in the prompt (Antigravity) now also gets AGENDA.md when it revises a report. Before, it only had it for the first draft.
+- Playbooks: the orchestrator adds findings from its own checks to the item before the next build; `--note` stays for the user's own direction.
+- `tests/smoke.sh`: a check for code revisions and one for Antigravity revising a report; both fail on the old version.
+- Why: in a real code project, findings the orchestrator added to the item between rounds were skipped twice, because the revision step only mentioned the audit. Each time it cost an audit round.
+
+## 2026-12-21 — Claude Code (Opus 5.6) — Code projects, stage 1 (supervised)
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.6
+- New project type for changing an existing app: `newloop --type code --repo <app> --check "<tests>"`. One worker builds on a branch in a private git worktree, the loop commits and runs the check command, the other worker audits the diff. An item can't pass while its checks fail. New `lib/code.sh`, `prompts/_rules-code.md`, `code-draft.md`, `code-revise.md`, `code-review.md`, `playbooks/crosscheck-code.md`, and `loop pr` (pushes and opens a PR; never merges).
+- Major decisions (dependencies, data, login, architecture, deployment, weakened tests, scope) must go to the user through the orchestrator; the auditor treats unapproved ones as must-fix, and `loop build` lists changed files that often involve one.
+- Direction given with `loop build --note` is saved per round and shown to the auditor, so it can tell what the user approved (a real run showed the auditor could not).
+- Supervised only: unattended commands refuse code projects. The check command runs agent-written code without a sandbox, which needs a decision before unattended runs are allowed.
+- Tested for real on throwaway apps: Claude and Codex each building and auditing, one revision round each way, and an Antigravity audit. `loop pr` has only run against a stand-in `gh`.
+- README now says where projects are created.
+- Fixed: a failed `codex exec` (signed out, timed out) was treated as success, so a failed revision could go unnoticed. Found in a real run.
+- `tests/smoke.sh` runs its four parts in parallel, each in its own temporary folder; `smoke.sh code` runs one part.
+- Why: the user wants models to cross-check each other when building apps, not only on research, and to be asked about major changes.
+
 ## 2026-12-21 — Claude (Opus 5.5, Claude app) — Orchestrator + two cross-checking workers; Rex; agent-led setup
 - **Agent / Tool:** Claude in the Claude app
 - **Model:** Claude Opus 5.5

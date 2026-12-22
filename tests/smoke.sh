@@ -2,9 +2,27 @@
 # tests/smoke.sh — end-to-end check of the loop plumbing with stand-in
 # agent CLIs (tests/mock-claude, mock-codex, mock-agy -> mock_agent.py)
 # and a stand-in Rex (tests/mock-rex), so no AI calls are made.
-# Usage: bash tests/smoke.sh      (needs git, perl, python3)
+# Usage: bash tests/smoke.sh [core|team|rex|code]   (needs git, perl, python3)
+# Without a part, all four run in parallel, each in its own temporary folder.
 set -euo pipefail
 KIT=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+if [ $# -eq 0 ]; then
+  O=$(mktemp -d "${TMPDIR:-/tmp}/ailoop-smoke-out.XXXXXX")
+  rc=0
+  for part in core team rex code; do
+    { bash "$KIT/tests/smoke.sh" "$part" >"$O/$part" 2>&1; echo $? >"$O/$part.rc"; } &
+  done
+  wait
+  for part in core team rex code; do
+    cat "$O/$part"
+    [ "$(cat "$O/$part.rc")" = 0 ] || { echo "PART FAILED: $part"; rc=1; }
+  done
+  rm -rf "$O"
+  if [ "$rc" -eq 0 ]; then echo; echo "All parts passed."; fi
+  exit "$rc"
+fi
+part=$1
+case $part in core|team|rex|code) ;; *) echo "unknown part '$part'"; exit 2 ;; esac
 T=$(mktemp -d "${TMPDIR:-/tmp}/ailoop-smoke.XXXXXX")
 fails=0
 check() { if eval "$2"; then echo "  pass  $1"; else echo "  FAIL  $1"; fails=$((fails + 1)); fi; }
@@ -40,6 +58,7 @@ add_items() { # "A-001 First" "A-002 Second" ...
 
 echo "Smoke test in $T"
 
+if [ "$part" = core ]; then
 echo "1. Default team (orchestrator claude; workers claude + agy; alternating)"
 "$N" demo >/dev/null
 cd "$T/projects/demo"
@@ -56,6 +75,7 @@ check "first item built by worker A, blocked, parked" "grep -q 'BUILDER=A' .loop
 check "second item built by worker B (agy, file blocks)" "grep -q 'built by agy' reports/a-002-mock.md && grep -q 'revised by agy' reports/a-002-mock.md"
 check "agy's response file written" "[ -s reviews/a-002-r1-response.md ]"
 check "second item audited by claude in read mode" "grep -q 'Reviewer: Claude Code (worker A)' reviews/a-002-r1-review.md && grep -q 'Bash,Write,Edit' '$T/mock-claude-args.log'"
+check "agy gets the item when it revises a report" "grep -q 'Read A-002 in AGENDA.md again' '$T/last-revise-agy.prompt' && grep -q 'A-002 .*Second question' '$T/last-revise-agy.prompt'"
 check "second item closed after two audits" "grep -q 'closed	A-002	pass r2' .loop/history.tsv"
 check "follow-up question added" "grep -q 'parent:A-002' AGENDA.md"
 
@@ -70,7 +90,9 @@ for _ in 1 2 3 4 5 6; do
 done
 check "reaches sign-off when the queue is empty" "[ \"\$(cat .loop/status)\" = signoff ]"
 check "every commit left a clean tree" "[ -z \"\$(git status --porcelain)\" ]"
+fi
 
+if [ "$part" = team ]; then
 echo "2. Orchestrator agy (file blocks); workers codex + claude; fixed roles"
 "$N" demo2 --orchestrator agy --workers codex,claude --roles fixed >/dev/null
 cd "$T/projects/demo2"
@@ -93,7 +115,9 @@ check "loop config rejects a bad heartbeat" "! '$L' config HEARTBEAT=cron >/dev/
 check "loop config rejects shell syntax" "! '$L' config 'EXPORT_DIR=\$(touch $T/pwned)' >/dev/null 2>&1 && [ ! -e '$T/pwned' ]"
 check "loop config sets a value" "'$L' config NOTIFY=none >/dev/null && grep -q '^NOTIFY=\"none\"' '$T/kit/config/kit.env'"
 check "loop doctor runs" "'$L' doctor >/dev/null"
+fi
 
+if [ "$part" = rex ]; then
 echo "4. Rex heartbeat"
 "$N" demo3 >/dev/null
 cd "$T/projects/demo3"
@@ -110,6 +134,58 @@ check "heartbeat reported a question for you" "grep -q '7501;state=blocked:kind=
 check "heartbeat cleaned up its pid file" "[ ! -f .loop/run.pid ]"
 "$L" stop demo3 >/dev/null 2>&1
 check "loop stop pauses" "[ \"\$(cat .loop/status)\" = paused ]"
+fi
+
+if [ "$part" = code ]; then
+echo "5. Code project (supervised)"
+git init -q -b main --separate-git-dir "$T/app.git" "$T/my app"
+git -C "$T/my app" config core.worktree "$T/my app"
+echo original >"$T/my app/app.txt"
+git -C "$T/my app" add -A
+git -C "$T/my app" commit -qm "app"
+git init -q --bare "$T/remote.git"
+git -C "$T/my app" remote add origin "$T/remote.git"
+echo "my unsaved work" >"$T/my app/notes.txt"
+mkdir -p "$T/bin"
+printf '#!/bin/sh\necho "$@" >>"%s/gh.log"\n' "$T" >"$T/bin/gh"
+chmod +x "$T/bin/gh"
+W="$T/projects/apploop/worktree"
+check "code project needs a repo" "! '$N' nope --type code >/dev/null 2>&1"
+check "code project refuses agy as the only builder" "! '$N' nope --type code --repo '$T/my app' --workers agy,agy >/dev/null 2>&1"
+"$N" apploop --type code --repo "$T/my app" --check "grep -q fixed app.txt" --setup "touch setup-ran" >/dev/null
+cd "$T/projects/apploop"
+add_items "A-001 Fix the app" "A-002 Another"
+"$L" approve . >/dev/null 2>&1
+check "unattended runs refused" "! '$L' once . >/dev/null 2>&1 && ! '$L' start apploop >/dev/null 2>&1 && ! '$L' tick . >/dev/null 2>&1"
+"$L" set-current . A-001 reports/a-001-fix.md >/dev/null 2>&1
+check "item gets its own branch and copy" "[ \"\$(git -C '$W' rev-parse --abbrev-ref HEAD)\" = loop/apploop-a-001 ]"
+MOCK_BLOCK_ITEM=A-001 "$L" build . >"$T/build1.out" 2>/dev/null
+check "a major decision blocks the builder" "grep -q 'AUTHOR_STATUS=BLOCKED D-001' '$T/build1.out'"
+"$L" build . >"$T/build1.out" 2>/dev/null
+check "failing checks reported" "grep -q 'CHECKS=fail' '$T/build1.out'"
+check "dependency change flagged for the user" "grep -q 'NEEDS_OK=.*package.json' '$T/build1.out'"
+check "agent can't change the check command" "[ \"\$(grep -c '^CHECK_CMD=' project.env)\" = 1 ] && grep -q '^CHECK_CMD=grep' project.env"
+MOCK_ALWAYS_PASS=1 MOCK_STRAY_AUDIT=1 "$L" review . >"$T/review1.out" 2>/dev/null
+check "failed checks override the auditor's PASS" "grep -q 'VERDICT=REVISE' '$T/review1.out'"
+check "the other worker audited the diff" "grep -q 'REVIEWER=Codex' '$T/review1.out' && grep -q '^+broken' '$T/last-audit.prompt'"
+check "auditor's stray edit removed" "[ \"\$(cat '$W/app.txt')\" = broken ]"
+check "can't close as pass without a PASS" "! '$L' finish-item . pass >/dev/null 2>&1"
+check "can't open a PR before closing" "! PATH='$T/bin:$PATH' '$L' pr . A-001 'Fix' >/dev/null 2>&1"
+"$L" build . --note "Use the blue button" >"$T/build2.out" 2>/dev/null
+check "a code revision sends the builder back to the item" "grep -q 'Read A-001 in AGENDA.md again' '$T/last-revise-claude.prompt'"
+"$L" review . >"$T/review2.out" 2>/dev/null
+check "auditor sees the user's direction" "grep -q 'Use the blue button' '$T/last-audit.prompt'"
+check "fixed, checked and passed in round 2" "grep -q 'CHECKS=pass' '$T/build2.out' && grep -q 'VERDICT=PASS' '$T/review2.out'"
+"$L" finish-item . pass >/dev/null 2>&1
+PATH="$T/bin:$PATH" "$L" pr . A-001 "Fix the app" >/dev/null 2>&1
+check "PR opened from the pushed branch" "grep -q 'pr create --head loop/apploop-a-001 --base main' '$T/gh.log' && git -C '$T/remote.git' show-ref -q loop/apploop-a-001"
+"$L" set-current . A-002 reports/a-002-more.md >/dev/null 2>&1
+check "next item starts clean from the base, roles swapped" "[ \"\$(cat '$W/app.txt')\" = original ] && grep -q 'BUILDER=B' .loop/current"
+MOCK_CODEX_FAIL=1 "$L" build . >/dev/null 2>&1 || true
+check "a failed codex run is reported as a failure" "grep -q \"Codex: 'A-002 r1: drafting' failed\" .loop/loop.log"
+check "the user's own checkout is untouched" "[ \"\$(cat '$T/my app/app.txt')\" = original ] && [ \"\$(git -C '$T/my app' status --porcelain)\" = '?? notes.txt' ] && [ \"\$(git -C '$T/my app' rev-parse --abbrev-ref HEAD)\" = main ]"
+check "clean tree" "[ -z \"\$(git status --porcelain)\" ]"
+fi
 
 echo
 if [ "$fails" -eq 0 ]; then echo "All checks passed."; [ -n "${KEEP:-}" ] || rm -rf "$T"; else echo "$fails check(s) failed; files kept in $T"; exit 1; fi
