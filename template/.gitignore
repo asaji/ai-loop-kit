@@ -14,3 +14,5 @@ outputs/*
 !outputs/*.md
 .loop/run.pid
 .loop/wake
+# code projects: the working copy of the app
+worktree/

@@ -20,6 +20,8 @@ export KIT_HOME
 . "$KIT_HOME/lib/agents.sh"
 # shellcheck source=../lib/rex.sh
 . "$KIT_HOME/lib/rex.sh"
+# shellcheck source=../lib/code.sh
+. "$KIT_HOME/lib/code.sh"
 kit_load_config
 
 P=""
@@ -55,6 +57,7 @@ Supervised steps (used by the orchestrator: intake and crosscheck playbooks)
   loop build         [project] [--note "direction"]   The builder writes/revises the current item
   loop review        [project]   The other worker audits the current item
   loop finish-item   [project] <pass|maxrounds>
+  loop pr            [project] <ITEM> "Title"   Code projects: push the item's branch, open a PR
   loop commit        [project] <message>
   loop tick          <project>   One scheduled run (what the heartbeat calls)
 
@@ -100,6 +103,19 @@ load_settings() {
   agent_valid "$WORKER_B" || WORKER_B=agy
   ROLES=$(kv_get "$e" ROLES alternate)
   case $ROLES in alternate|fixed) ;; *) ROLES=alternate ;; esac
+  TYPE=$(kv_get "$e" TYPE research)
+  REPO=$(kv_get "$e" REPO "")
+  BASE_BRANCH=$(kv_get "$e" BASE_BRANCH main)
+  SETUP_CMD=$(kv_get "$e" SETUP_CMD "")
+  CHECK_CMD=$(kv_get "$e" CHECK_CMD "")
+  CHECK_TIMEOUT_SEC=$(int_setting CHECK_TIMEOUT_SEC 900)
+}
+
+# Code projects run one supervised item at a time for now.
+refuse_unattended() {
+  if is_code; then
+    die "$PNAME is a code project; those run supervised only for now. Open the orchestrator in $P and ask it to run the next item (playbooks/crosscheck-code.md)."
+  fi
 }
 
 worker_agent() { # A|B
@@ -133,6 +149,9 @@ item_builder() {
 next_builder() {
   local n
   if [ "$ROLES" = fixed ]; then printf 'A'; return; fi
+  # Building code needs an agent that edits files itself (not agy).
+  if is_code && ! agent_writes_files "$WORKER_B"; then printf 'A'; return; fi
+  if is_code && ! agent_writes_files "$WORKER_A"; then printf 'B'; return; fi
   n=0
   if [ -f "$P/.loop/history.tsv" ]; then
     n=$(awk -F'\t' '$2 == "planned"' "$P/.loop/history.tsv" | wc -l | tr -d ' ')
@@ -488,6 +507,7 @@ plan_step() { # sets NEXT_NONE when there is nothing left to do
 author_step() { # [direction] ; sets AUTHOR_BLOCKED
   AUTHOR_BLOCKED=""
   local item report round next st role agent label pf
+  local rules=_rules draft=author-draft revise=author-revise
   local -a allowed
   item=$(cur_get ITEM)
   report=$(cur_get REPORT)
@@ -507,9 +527,14 @@ author_step() { # [direction] ; sets AUTHOR_BLOCKED
   P_DIRECTION=${1:-"none"}
   rm -f "$P/.loop/tmp/author-status"
   allowed=("$report" DECISIONS.md ASSUMPTIONS.md .loop/tmp/author-status)
+  if is_code; then
+    agent_writes_files "$agent" || { log "$label can't build code (it only audits)."; return 1; }
+    code_ensure_worktree "$item" || return 1
+    rules=_rules-code draft=code-draft revise=code-revise
+  fi
   if [ "$round" -eq 0 ]; then
     {
-      render _rules author-draft
+      render "$rules" "$draft"
       if ! agent_writes_files "$agent"; then
         printf '\n# Project files\n'
         embed BRIEF.md; embed ASSUMPTIONS.md; embed AGENDA.md; embed DECISIONS.md; embed SUMMARY.md
@@ -522,9 +547,11 @@ author_step() { # [direction] ; sets AUTHOR_BLOCKED
   else
     P_LAST_REVIEW=$(review_file "$item" "$round")
     P_RESPONSE_FILE=$(response_file "$item" "$round")
+    export P_LAST_CHECKS
+    P_LAST_CHECKS=$(checks_file "$item" "$round")
     allowed+=("$P_RESPONSE_FILE")
     {
-      render _rules author-revise
+      render "$rules" "$revise"
       if ! agent_writes_files "$agent"; then
         printf '\n# Project files\n'
         embed BRIEF.md; embed ASSUMPTIONS.md; embed DECISIONS.md
@@ -535,6 +562,9 @@ author_step() { # [direction] ; sets AUTHOR_BLOCKED
     } >"$pf"
     run_step "$role" "$agent" write "author-r$next" "$item r$next: revising after review" "$pf" "${allowed[@]}" ||
       { record_failure "author revise"; return 1; }
+  fi
+  if is_code; then
+    code_commit "$item r$next: $label" || { log "Couldn't commit to $(item_branch "$item")."; return 1; }
   fi
   if [ ! -f "$P/$report" ]; then
     log "$label did not write $report"
@@ -553,6 +583,10 @@ author_step() { # [direction] ; sets AUTHOR_BLOCKED
       : "${AUTHOR_BLOCKED:=unknown}"
       ;;
   esac
+  if is_code; then
+    code_checks "$item" "$next"
+    git_commit "$item r$next: checks $(code_checks_result "$item" "$next")"
+  fi
 }
 
 do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
@@ -563,6 +597,11 @@ do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
   [ -n "$item" ] || die "no current item (plan one first)"
   [ -f "$P/$report" ] || { log "Report $report is missing."; return 1; }
   next=$((round + 1))
+  if is_code; then
+    code_ensure_worktree "$item" || return 1
+    [ "$(code_checks_result "$item" "$next")" != missing ] || { log "Round $next hasn't been built yet (loop build)."; return 1; }
+    code_has_changes || { log "$(item_branch "$item") has no code changes to audit."; return 1; }
+  fi
   role=$(other_role "$(item_builder)")
   agent=$(worker_agent "$role")
   label=$(agent_label "$agent")
@@ -581,11 +620,13 @@ do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
     P_ROUND_NOTE="This is review round $next. Your previous review and the author's point-by-point response are included. Do not re-raise points the author accepted and fixed. If you still disagree with a point the author rejected, re-raise it once, with your evidence; otherwise drop it."
   fi
   {
-    render review
+    if is_code; then render code-review; else render review; fi
     printf '\n# Material to audit\n'
     embed BRIEF.md
     embed ASSUMPTIONS.md
+    if is_code; then embed AGENDA.md; embed DECISIONS.md; fi
     embed "$report"
+    if is_code; then code_embed_change "$item" "$next"; fi
     if [ "$round" -ge 1 ]; then
       embed "$(review_file "$item" "$round")"
       embed "$(response_file "$item" "$round")"
@@ -593,6 +634,7 @@ do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
   } >"$pfile"
   run_step "$role" "$agent" read "review-r$next" "$item r$next: auditing" "$pfile" ||
     { record_failure "review"; return 1; }
+  if is_code; then code_discard_strays "review-r$next"; fi
   {
     printf '<!-- Reviewer: %s (worker %s) | Author: %s | %s -->\n\n' "$label" "$role" \
       "$P_BUILDER_LABEL" "$(date '+%Y-%m-%d %H:%M')"
@@ -606,6 +648,10 @@ do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
     LAST_VERDICT=REVISE
   fi
   if [ "$LAST_VERDICT" = PASS ] && [ "$LAST_MF" -gt 0 ]; then LAST_VERDICT=REVISE; fi
+  if is_code && [ "$LAST_VERDICT" = PASS ] && [ "$(code_checks_result "$item" "$next")" = fail ]; then
+    log "The auditor passed it, but the checks failed: REVISE."
+    LAST_VERDICT=REVISE
+  fi
   LAST_REVIEW=$reviewfile
   cur_write "$item" "$report" "$next" "$LAST_VERDICT"
   history_add reviewed "$item" "r$next $LAST_VERDICT must-fix=$LAST_MF by $role:$agent"
@@ -845,6 +891,7 @@ heartbeat_report() { # next-due-epoch
 
 cmd_run() {
   resolve_project "${1:-.}"
+  refuse_unattended
   if heartbeat_running; then die "a heartbeat is already running for $PNAME (pid $(cat "$P/.loop/run.pid"))"; fi
   echo $$ >"$P/.loop/run.pid"
   trap 'rm -f "$P/.loop/run.pid"; rex_status clear' EXIT
@@ -874,6 +921,7 @@ cmd_run() {
 
 cmd_tick() {
   resolve_project "${1:-.}"
+  refuse_unattended
   acquire_lock || exit 0
   trap release_lock EXIT
   if ! git_pull; then
@@ -900,6 +948,7 @@ cmd_tick() {
 
 cmd_once() {
   resolve_project "${1:-.}"
+  refuse_unattended
   local st
   st=$(get_status)
   case $st in
@@ -932,6 +981,10 @@ cmd_status_inner() {
     "$(agent_label "$ORCHESTRATOR")" "$(agent_label "$WORKER_A")" "$(agent_label "$WORKER_B")" "$ROLES"
   printf 'Limits:    autonomy %s | rounds/item %s | items/day %s | max depth %s | every %s min\n' \
     "$AUTONOMY" "$MAX_ROUNDS" "$MAX_ITEMS_PER_DAY" "$MAX_DEPTH" "$TICK_MINUTES"
+  if is_code; then
+    printf 'App:       %s (base %s)\nChecks:    %s\n' "$REPO" "$BASE_BRANCH" "${CHECK_CMD:-none set (loop set CHECK_CMD=...)}"
+    if [ -n "$item" ]; then printf 'Branch:    %s\n' "$(item_branch "$item")"; fi
+  fi
   if [ -n "$item" ]; then
     b=$(item_builder)
     printf 'Current:   %s -> %s (reviews done: %s) | writes: %s | audits: %s\n' "$item" "$(cur_get REPORT)" \
@@ -963,6 +1016,7 @@ cmd_list() {
 
 cmd_start() {
   resolve_project "${1:-.}"
+  refuse_unattended
   local st
   st=$(get_status)
   case $st in
@@ -1035,7 +1089,8 @@ cmd_approve() {
     *) die "status is '$(get_status)'; approve only applies to a new brief" ;;
   esac
   git_commit "Brief approved"
-  echo "Approved. Next: a supervised item (crosscheck playbook), or: loop start $PNAME"
+  if is_code; then echo "Approved. Next: a supervised item (playbooks/crosscheck-code.md)"
+  else echo "Approved. Next: a supervised item (crosscheck playbook), or: loop start $PNAME"; fi
 }
 
 cmd_reopen() {
@@ -1060,6 +1115,13 @@ cmd_build() {
   author_step "$note" || die "the builder step failed; see $P/.loop/loop.log"
   printf 'BUILDER=%s (%s)\nREPORT=%s\nAUTHOR_STATUS=%s\n' "$(item_builder)" \
     "$(agent_label "$(worker_agent "$(item_builder)")")" "$(cur_get REPORT)" "${AUTHOR_BLOCKED:+BLOCKED $AUTHOR_BLOCKED}"
+  if is_code; then
+    local n
+    n=$(( $(cur_get ROUND) + 1 ))
+    printf 'BRANCH=%s\nCHECKS=%s (%s)\nNEEDS_OK=%s\n' "$(item_branch "$(cur_get ITEM)")" \
+      "$(code_checks_result "$(cur_get ITEM)" "$n")" "$(checks_file "$(cur_get ITEM)" "$n")" \
+      "$(code_sensitive_files | tr '\n' ';')"
+  fi
 }
 
 cmd_review() {
@@ -1093,6 +1155,10 @@ cmd_review_intake() {
     embed AGENDA.md
     embed DECISIONS.md
     embed_sources 250000
+    if is_code; then
+      printf '\n# This is a code project: agenda items are changes to an existing app\nCheck command: %s\nIts files (first 400):\n' "${CHECK_CMD:-none}"
+      repo_git ls-tree -r --name-only "$BASE_BRANCH" | awk 'NR <= 400'
+    fi
   } >"$pfile"
   run_step "$role" "$agent" read intake-review "intake: auditing the setup" "$pfile" ||
     die "intake review failed; see $P/.loop/tmp/intake-review.out.err"
@@ -1121,6 +1187,11 @@ cmd_set_current() {
   valid_report "$report" || die "REPORT must look like reports/a-012-short-slug.md"
   [ -z "$(cur_get ITEM)" ] || die "item $(cur_get ITEM) is already in progress"
   case $builder in A|B) ;; '') builder=$(next_builder) ;; *) die "--builder must be A or B" ;; esac
+  if is_code; then
+    agent_writes_files "$(worker_agent "$builder")" ||
+      die "$(agent_label "$(worker_agent "$builder")") can audit code but not build it; use --builder $(other_role "$builder")"
+    code_ensure_worktree "$item" || die "couldn't prepare the app's working copy; see the lines above"
+  fi
   cur_write "$item" "$report" 0 "" "$builder"
   history_add planned "$item" "$report builder=$builder:$(worker_agent "$builder") (supervised)"
   git_commit "Plan: next item $item (supervised)"
@@ -1135,9 +1206,35 @@ cmd_finish_item() {
   case $outcome in pass|maxrounds) ;; *) die "outcome must be pass or maxrounds" ;; esac
   resolve_project "$proj"
   [ -n "$(cur_get ITEM)" ] || die "no current item"
+  if is_code && [ "$outcome" = pass ] && [ "$(cur_get VERDICT)" != PASS ]; then
+    die "the last verdict isn't PASS; use maxrounds to close it anyway"
+  fi
   record_close "$outcome"
   git_push
   echo "Closed. Items done: $(closed_total)."
+}
+
+# Push a finished item's branch and open a pull request (never merges).
+cmd_pr() {
+  local proj=. item title branch report outcome
+  if [ $# -ge 3 ]; then proj=$1; shift; fi
+  item=${1:-}
+  title=${2:-}
+  resolve_project "$proj"
+  is_code || die "loop pr is for code projects (TYPE=code)"
+  valid_item "$item" && [ -n "$title" ] || die 'usage: loop pr [project] A-012 "Title"'
+  branch=$(item_branch "$item")
+  outcome=$(awk -F'\t' -v i="$item" '$2 == "closed" && $3 == i { o = $4 } END { print o }' "$P/.loop/history.tsv")
+  [ -n "$outcome" ] || die "$item isn't closed yet (loop finish-item first)"
+  report=$(awk -F'\t' -v i="$item" '$2 == "planned" && $3 == i { split($4, a, " "); r = a[1] } END { print r }' "$P/.loop/history.tsv")
+  [ -f "$P/$report" ] || die "change note not found: $report"
+  repo_git remote get-url origin >/dev/null 2>&1 || die "$REPO has no 'origin' remote; the work is on the local branch $branch"
+  command -v gh >/dev/null 2>&1 || die "GitHub CLI (gh) not found; the work is on the local branch $branch"
+  repo_git push -q -u origin "$branch" || die "push failed"
+  local -a args
+  args=(pr create --head "$branch" --base "$BASE_BRANCH" --title "$title" --body-file "$P/$report")
+  case $outcome in pass*) ;; *) args+=(--draft) ;; esac
+  (cd "$REPO" && gh "${args[@]}") || die "the branch is pushed, but opening the PR failed"
 }
 
 cmd_commit() {
@@ -1207,6 +1304,15 @@ cmd_set() {
       AUTONOMY) case $val in propose|scoped|open) ;; *) die "AUTONOMY must be propose, scoped or open" ;; esac ;;
       MAX_ROUNDS|MAX_ITEMS_PER_DAY|MAX_DEPTH|SUMMARY_EVERY|TICK_MINUTES)
         case $val in ''|*[!0-9]*) die "$key must be a whole number" ;; esac ;;
+      BASE_BRANCH|SETUP_CMD|CHECK_CMD|CHECK_TIMEOUT_SEC)
+        is_code || die "$key is only for code projects"
+        code_setting_valid "$val" || die "$key can't contain double quotes, backslashes, # or line breaks (put a longer command in a script in the app)"
+        if [ "$key" = BASE_BRANCH ]; then
+          repo_git show-ref --verify --quiet "refs/heads/$val" || die "no branch '$val' in $REPO"
+        fi
+        if [ "$key" = CHECK_TIMEOUT_SEC ]; then
+          case $val in ''|*[!0-9]*) die "$key must be a whole number" ;; esac
+        fi ;;
       *) die "unknown project setting '$key'" ;;
     esac
     kv_set "$P/project.env" "$key" "$val"
@@ -1333,6 +1439,7 @@ case $cmd in
   review-intake) cmd_review_intake "$@" ;;
   set-current) cmd_set_current "$@" ;;
   finish-item) cmd_finish_item "$@" ;;
+  pr) cmd_pr "$@" ;;
   commit) cmd_commit "$@" ;;
   digest) cmd_digest "$@" ;;
   notify-test) cmd_notify_test ;;

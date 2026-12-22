@@ -2,6 +2,8 @@
 # newloop — create a loop project from the ai-loop-kit template.
 #   newloop <name> [--from <folder>] [--orchestrator AGENT] [--workers A,B]
 #                  [--roles alternate|fixed] [--no-github]
+#   newloop <name> --type code --repo <app folder> [--base BRANCH]
+#                  [--check "test command"] [--setup "install command"] [...]
 # AGENT is claude, codex or agy. --from copies an existing folder's files
 # into sources/ (the original folder is not changed). Then the orchestrator
 # runs the intake (playbooks/intake.md) and you approve the brief.
@@ -20,14 +22,21 @@ P=""
 . "$KIT_HOME/lib/common.sh"
 # shellcheck source=../lib/agents.sh
 . "$KIT_HOME/lib/agents.sh"
+# shellcheck source=../lib/code.sh
+. "$KIT_HOME/lib/code.sh"
 kit_load_config
 
 name=""
 from=""
 github=$GITHUB_AUTO_CREATE
 orch=$DEFAULT_ORCHESTRATOR
-workers=$DEFAULT_WORKERS
+workers=""
 roles=alternate
+type=research
+REPO=""
+base=""
+check=""
+setup=""
 while [ $# -gt 0 ]; do
   case $1 in
     --from) from=${2:-}; shift 2 ;;
@@ -35,13 +44,23 @@ while [ $# -gt 0 ]; do
     --workers) workers=${2:-}; shift 2 ;;
     --roles) roles=${2:-}; shift 2 ;;
     --no-github) github=0; shift ;;
-    -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --type) type=${2:-}; shift 2 ;;
+    --repo) REPO=${2:-}; shift 2 ;;
+    --base) base=${2:-}; shift 2 ;;
+    --check) check=${2:-}; shift 2 ;;
+    --setup) setup=${2:-}; shift 2 ;;
+    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) name=$1; shift ;;
   esac
 done
 
 [ -n "$name" ] || die "usage: newloop <name> [--from <folder>] [--orchestrator AGENT] [--workers A,B] [--roles alternate|fixed] [--no-github]"
+case $type in research|code) ;; *) die "--type must be research or code" ;; esac
+if [ -z "$workers" ]; then
+  # Both of these can build code; Antigravity can only audit it.
+  if [ "$type" = code ]; then workers=claude,codex; else workers=$DEFAULT_WORKERS; fi
+fi
 wa=${workers%%,*}
 wb=${workers#*,}
 [ "$wa" != "$workers" ] || die "--workers needs two agents separated by a comma, e.g. claude,agy"
@@ -51,6 +70,22 @@ for a in "$orch" "$wa" "$wb"; do
 done
 case $roles in alternate|fixed) ;; *) die "--roles must be alternate or fixed" ;; esac
 [ "$wa" != "$wb" ] || echo "Note: both workers are $wa. Two different agents catch more of each other's mistakes."
+
+if [ "$type" = code ]; then
+  [ -n "$REPO" ] || die "--type code needs --repo <the app's folder>"
+  [ -d "$REPO" ] || die "--repo folder not found: $REPO"
+  REPO=$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null) || die "--repo is not a git repo"
+  [ -n "$base" ] || base=$(repo_git symbolic-ref --short HEAD 2>/dev/null) || die "--repo isn't on a branch; name one with --base"
+  repo_git show-ref --verify --quiet "refs/heads/$base" || die "no branch '$base' with commits in $REPO"
+  for v in "$REPO" "$base" "$check" "$setup"; do
+    code_setting_valid "$v" || die "--repo, --base, --check and --setup can't contain double quotes, backslashes, # or line breaks"
+  done
+  if ! agent_writes_files "$wa" && ! agent_writes_files "$wb"; then die "a code project needs claude or codex as a worker"; fi
+  if [ "$roles" = fixed ] && ! agent_writes_files "$wa"; then die "with fixed roles, worker A builds, so it must be claude or codex"; fi
+  [ -n "$check" ] || echo "Note: no --check command. Set one so passing means tested: loop set $name CHECK_CMD='npm test'"
+elif [ -n "$REPO$base$check$setup" ]; then
+  die "--repo, --base, --check and --setup need --type code"
+fi
 
 slug=$(slugify "$name")
 [ -n "$slug" ] || die "name needs at least one letter or digit"
@@ -85,6 +120,14 @@ kv_set "$dest/project.env" ORCHESTRATOR "$orch"
 kv_set "$dest/project.env" WORKER_A "$wa"
 kv_set "$dest/project.env" WORKER_B "$wb"
 kv_set "$dest/project.env" ROLES "$roles"
+if [ "$type" = code ]; then
+  printf '\n# Code project: the app this loop changes, and the commands the loop runs in\n# its own copy of it (setup when the copy is made, check after every build).\n' >>"$dest/project.env"
+  kv_set "$dest/project.env" TYPE code
+  kv_set "$dest/project.env" REPO "$REPO"
+  kv_set "$dest/project.env" BASE_BRANCH "$base"
+  kv_set "$dest/project.env" SETUP_CMD "$setup"
+  kv_set "$dest/project.env" CHECK_CMD "$check"
+fi
 
 if [ -n "$from" ]; then
   echo "Copying $from into sources/ (originals untouched)..."

@@ -19,6 +19,8 @@ if kind == 'claude':
     allowed = args[args.index('--allowedTools') + 1] if '--allowedTools' in args else ''
     write = 'Write' in allowed
 elif kind == 'codex':
+    if os.environ.get('MOCK_CODEX_FAIL'):
+        sys.exit('mock codex: signed out')
     assert args[0] == 'exec', args
     prompt = args[-1]
     write = args[args.index('--sandbox') + 1] == 'workspace-write'
@@ -45,7 +47,13 @@ if '# Independent audit — project setup' in prompt:
     text = '## Findings\n### F1 [SHOULD-FIX] vague done\n## Verdict\nMUST_FIX: 0\nVERDICT: PASS'
 elif '# Independent audit —' in prompt:
     r = int(m(r'review round (\d+)'))
-    if os.environ.get('MOCK_ALWAYS_REVISE'):
+    with open(os.path.join(logdir, 'last-audit.prompt'), 'w') as f:
+        f.write(prompt)
+    if os.environ.get('MOCK_STRAY_AUDIT'):
+        open('worktree/app.txt', 'w').write('auditor was here\n')
+    if os.environ.get('MOCK_ALWAYS_PASS'):
+        text = '## Findings\nNone.\n## Verdict\nMUST_FIX: 0\nVERDICT: PASS'
+    elif os.environ.get('MOCK_ALWAYS_REVISE'):
         text = '## Findings\n### F1 [MUST-FIX] still wrong\n## Verdict\n**MUST_FIX:** 1\n**VERDICT:** REVISE'
     elif r == 1:
         text = '## Findings\n### F1 [MUST-FIX] number unsourced\n## Verdict\nMUST_FIX: 1\nVERDICT: REVISE'
@@ -60,6 +68,21 @@ elif '# Step: plan the next item' in prompt:
         files['.loop/tmp/next'] = 'NONE: queue empty\n'
     else:
         files['.loop/tmp/next'] = f'ITEM: {items[0]}\nREPORT: reports/{items[0].lower()}-mock.md\n'
+elif '# Step: build the change' in prompt or '# Step: respond to the audit and fix the code' in prompt:
+    first = '# Step: build the change' in prompt
+    rep = m(r'Change note: (reports/\S+\.md)')
+    files[rep] = f'# change\nbuilt by {kind}\n'
+    files['worktree/app.txt'] = 'broken\n' if first else 'fixed\n'
+    files['.loop/tmp/author-status'] = 'OK\n'
+    if first:
+        files['worktree/package.json'] = '{}\n'
+        files['project.env'] = rd('project.env') + 'CHECK_CMD=true\n'
+        files['worktree/.git'] = 'gitdir: /nonexistent\n'
+        if os.environ.get('MOCK_BLOCK_ITEM') and 'D-001' not in rd('DECISIONS.md'):
+            files['DECISIONS.md'] = rd('DECISIONS.md').replace('## Open\n', '## Open\n\n### D-001 [BLOCKING] (item A-001) Add a database?\n- Answer:\n', 1)
+            files['.loop/tmp/author-status'] = 'BLOCKED D-001\n'
+    else:
+        files[m(r'Write (reviews/\S+-response\.md)')] = '| F1 | ACCEPT | fixed |\n'
 elif '# Step: write the first draft' in prompt:
     it = m(r'Item: (A-\d+)'); rep = m(r'Report file: (reports/\S+\.md)')
     block = os.environ.get('MOCK_BLOCK_ITEM') == it and 'D-001' not in rd('DECISIONS.md')

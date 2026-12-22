@@ -54,6 +54,26 @@ It creates the project, drafts the brief with you (the **intake**: main question
 
 Open it from the Rex app on your Mac or iPhone. When a question blocks an item, the heartbeat shows **waiting on you** in Rex.
 
+### Where projects go
+The kit folder is only where you start. Each project gets its own folder and git repo in `PROJECTS_DIR` (default `~/ai-projects/<name>`).
+
+## Building apps (code projects)
+
+The same structure can check changes to an existing app: one agent builds, the other audits the code, and you decide.
+
+```bash
+newloop my-app-loop --type code --repo ~/path/to/my-app --check "npm test" --setup "npm ci"
+```
+
+Or say "start a loop" and tell the agent it's for an app. For each item:
+- The loop makes a branch and a private copy of the app (a git worktree). Your own checkout isn't touched.
+- The builder (Claude or Codex) makes the change. The loop commits it and runs your check command.
+- The other worker audits the diff. **An item passes only if the audit passes and the checks don't fail.**
+- **Major decisions come to you** through the orchestrator: new dependencies, database changes, login or personal data, architecture, deployment, weakened tests.
+- When it's done, you can have it open a pull request (`loop pr`). It never merges.
+
+Code projects are supervised only for now (`loop start` refuses them). The check and setup commands run on your machine with your normal permissions, **not in a sandbox**, on code the agents just wrote. Use them only on apps where that's acceptable, and keep real credentials out of the environment you run the loop from.
+
 ## Talking to the loop
 
 The orchestrator pane runs your orchestrator agent in the project folder; the project's AGENTS.md tells it its job ([playbooks/orchestrator.md](playbooks/orchestrator.md)). Ask it things like:
@@ -82,7 +102,7 @@ You can also open any agent in a project folder yourself; whichever you open act
 | `loop signoff <project>` | Accept the result: copy the final summary and outputs to `EXPORT_DIR` |
 | `loop reopen <project>` | Wake a finished project to add questions |
 
-Supervised steps the orchestrator uses: `approve`, `review-intake`, `set-current`, `build`, `review`, `finish-item`, `commit`. `newloop <name> --orchestrator claude --workers claude,agy [--from <folder>]` creates a project without the conversation.
+Supervised steps the orchestrator uses: `approve`, `review-intake`, `set-current`, `build`, `review`, `finish-item`, `pr`, `commit`. `newloop <name> --orchestrator claude --workers claude,agy [--from <folder>]` creates a project without the conversation.
 
 ## Answering questions
 
@@ -152,14 +172,16 @@ ai-loop-kit/
 │   ├── start.md              #   setup questions, create a project
 │   ├── intake.md             #   draft and approve the brief
 │   ├── orchestrator.md       #   talking with you in the project session
-│   └── crosscheck.md         #   one supervised item
+│   ├── crosscheck.md         #   one supervised item
+│   └── crosscheck-code.md    #   one supervised change to an app
 ├── bin/
 │   ├── loop                  # run and manage projects
 │   └── newloop               # create a project from the template
 ├── lib/
 │   ├── common.sh             # settings, logging, notifications (bash 3.2 compatible)
 │   ├── agents.sh             # how claude / codex / agy are called
-│   └── rex.sh                # Rex status and session layout
+│   ├── rex.sh                # Rex status and session layout
+│   └── code.sh               # code projects: worktree, checks, diff
 ├── config/kit.env.example    # kit settings (install.sh makes config/kit.env)
 ├── prompts/                  # what the agents are told at each step
 ├── claude-commands/          # /loop-setup, /intake, /crosscheck for Claude Code

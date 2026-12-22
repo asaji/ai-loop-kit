@@ -70,15 +70,18 @@ agent_interactive_cmd() { # agent
 # Runs the agent in the project folder $P. The agent's answer (its final
 # message) ends up in out-file; diagnostics in out-file.err.
 agent_exec() {
-  local agent=$1 mode=$2 pf=$3 out=$4 secs=$5
+  local agent=$1 mode=$2 pf=$3 out=$4 secs=$5 rc=0
   : >"$out"
   : >"$out.err"
+  code_guard_save
   case $agent in
-    claude) _exec_claude "$mode" "$pf" "$out" "$secs" ;;
-    codex) _exec_codex "$mode" "$pf" "$out" "$secs" ;;
-    agy) _exec_agy "$pf" "$out" "$secs" ;;
+    claude) _exec_claude "$mode" "$pf" "$out" "$secs" || rc=1 ;;
+    codex) _exec_codex "$mode" "$pf" "$out" "$secs" || rc=1 ;;
+    agy) _exec_agy "$pf" "$out" "$secs" || rc=1 ;;
     *) log "Unknown agent '$agent'"; return 1 ;;
   esac
+  code_guard_restore
+  return "$rc"
 }
 
 # Claude Code: prompt on stdin. Write mode auto-accepts edits inside the
@@ -107,16 +110,17 @@ _exec_claude() {
 # built-in web search still works); read mode is read-only. The final
 # message is written to out-file with -o.
 _exec_codex() {
-  local mode=$1 pf=$2 out=$3 secs=$4 args extra sandbox=read-only
+  local mode=$1 pf=$2 out=$3 secs=$4 args extra sandbox=read-only rc=0
   if [ "$mode" = write ]; then sandbox=workspace-write; fi
   args=(exec --sandbox "$sandbox" --skip-git-repo-check --ephemeral -C "$P" -o "$out")
   if [ -n "$CODEX_MODEL" ]; then args+=(-m "$CODEX_MODEL"); fi
   extra=()
   if [ -n "$CODEX_EXTRA_ARGS" ]; then read -r -a extra <<<"$CODEX_EXTRA_ARGS"; fi
   (cd "$P" && with_timeout "$secs" "$CODEX_BIN" "${args[@]}" ${extra[@]+"${extra[@]}"} "$(cat "$pf")" \
-     </dev/null >"$out.stdout" 2>"$out.err")
+     </dev/null >"$out.stdout" 2>"$out.err") || rc=1
   # Older versions may not write -o when the run fails; fall back to stdout.
   if ! has_text "$out" && has_text "$out.stdout"; then cp "$out.stdout" "$out"; fi
+  return "$rc"
 }
 
 # Antigravity CLI: prompt as an argument to -p. Known issue: print mode
