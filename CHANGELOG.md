@@ -4,6 +4,17 @@ This file records dated architectural decisions, bug fixes, and changes for both
 
 > **Instruction for AI Agents:** Whenever you modify this repository, append a new dated section (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) at the top of the log below documenting which agent/model made the changes, what changed, and why.
 
+## 2026-12-22 — Claude Code (Opus 5.6) — Docs for newcomers; Codex can write research reports
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.6
+- **README rewritten as a starter guide**: what it's for (research, apps, writing) and not for, five steps to get started with links to the agent CLIs, where results are. The kit is cloned to `~/ai-loop-kit`, apart from the projects folder. Details moved to the new `docs/REFERENCE.md`.
+- **Fixed: Codex refused to write research reports.** The house rules forbade shell commands, which is the only way Codex reads and writes files. The rules now allow exactly that; its sandbox still limits it to the project folder. The stand-in Codex in the tests now fails if the prompt forbids the shell.
+- Codex steps no longer load the user's connected apps or plugins (`--disable apps --disable plugins`), like Claude and Antigravity steps.
+- `install.sh` sets the default team from the agents that are installed.
+- `playbooks/start.md`: covers writing projects and brand-new apps.
+- Added the MIT license, chosen by the user.
+- Why: the user wants others to be able to pick this up easily. The Codex bug showed up when trying a writing project with the real CLIs.
+
 ## 2026-12-22 — Claude Code (Opus 5.6) — Fix before audit, "done when" lists, leaner runs, usage limits; projects in iCloud
 - **Agent / Tool:** Claude Code
 - **Model:** Claude Opus 5.6

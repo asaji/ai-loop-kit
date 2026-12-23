@@ -50,7 +50,9 @@ if kind == 'claude':
 elif kind == 'codex':
     if os.environ.get('MOCK_CODEX_FAIL'):
         sys.exit('mock codex: something broke')
-    assert args[0] == 'exec', args
+    assert args[0] == 'exec' and 'apps' in args and 'plugins' in args, args
+    # Codex can only reach files through its shell; the rules must allow that.
+    assert "Don't run shell commands." not in args[-1], 'the prompt forbids the shell outright'
     prompt = args[-1]
     write = args[args.index('--sandbox') + 1] == 'workspace-write'
     os.chdir(args[args.index('-C') + 1])

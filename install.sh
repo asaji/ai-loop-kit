@@ -27,12 +27,14 @@ for t in git perl curl tar; do
   if command -v "$t" >/dev/null 2>&1; then ok "$t"; else warn "$t not found"; missing=1; fi
 done
 agents=0
+found=""
 for pair in "claude:Claude Code" "codex:Codex CLI" "agy:Antigravity CLI"; do
   t=${pair%%:*}
   name=${pair#*:}
   if command -v "$t" >/dev/null 2>&1; then
     ok "$t ($name) $("$t" --version </dev/null 2>/dev/null | head -n 1 || true)"
     agents=$((agents + 1))
+    found="$found$t "
   else
     printf '  --    %s (%s) not installed\n' "$t" "$name"
   fi
@@ -64,6 +66,13 @@ else
     if [ "$(uname -s)" = Darwin ]; then h=launchd; else h=terminal; fi
     H="$h" perl -pi -e 's/^HEARTBEAT="rex"/HEARTBEAT="$ENV{H}"/' "$cfg"
     ok "Rex not found, so HEARTBEAT=$h (change with: loop config HEARTBEAT=rex)"
+  fi
+  # Default team: agents that are actually here, two different ones if possible.
+  # shellcheck disable=SC2086
+  set -- $found
+  if [ $# -gt 0 ] && [ "$found" != "claude codex agy " ]; then
+    O=$1 W="$1,${2:-$1}" perl -pi -e 's/^DEFAULT_ORCHESTRATOR=.*/DEFAULT_ORCHESTRATOR="$ENV{O}"/; s/^DEFAULT_WORKERS=.*/DEFAULT_WORKERS="$ENV{W}"/' "$cfg"
+    ok "default team: orchestrator $1, workers $1 and ${2:-$1}"
   fi
   ok "created config/kit.env (phone notifications off; topic ready if you turn them on)"
 fi
@@ -116,6 +125,6 @@ echo
 echo "Next:"
 echo "  - Open claude, codex or agy in $KIT_HOME and say \"start a loop\"."
 echo "    The agent asks which agents to use and who orchestrates, creates the project and runs the intake."
-echo "  - Or by hand: newloop <name> [--from <folder>] --orchestrator claude --workers claude,agy"
+echo "  - Or by hand: newloop <name> [--from <folder>], then loop open <name>"
 echo "  - Check everything any time: loop doctor"
 [ "$missing" = 0 ] || echo "  - Fix the WARN lines about missing tools first."

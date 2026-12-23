@@ -144,7 +144,8 @@ _exec_claude() {
 _exec_codex() {
   local mode=$1 pf=$2 out=$3 secs=$4 args extra sandbox=read-only
   if [ "$mode" = write ]; then sandbox=workspace-write; fi
-  args=(exec --sandbox "$sandbox" --skip-git-repo-check --ephemeral --json -C "$P" -o "$out")
+  # No apps or plugins: those are the user's connected accounts.
+  args=(exec --sandbox "$sandbox" --disable apps --disable plugins --skip-git-repo-check --ephemeral --json -C "$P" -o "$out")
   if [ -n "${AGENT_SCHEMA:-}" ]; then args+=(--output-schema "$AGENT_SCHEMA"); fi
   if [ -n "$CODEX_MODEL" ]; then args+=(-m "$CODEX_MODEL"); fi
   extra=()

@@ -25,6 +25,7 @@ The kit is the engine; each project is a separate git repo created from `templat
 - `lib/browser.mjs` — browser tests for code projects (`BROWSER_PAGE`, `BROWSER_SERVE`): drives headless Chrome over `--remote-debugging-pipe` with Node only. `code_checks` runs it after CHECK_CMD; the builder learns the test format from `prompts/_browser-tests.md`.
 - `lib/code.sh` — code projects (`TYPE=code`): the app's worktree and branch per item, running `SETUP_CMD`/`CHECK_CMD`, the diff for the auditor, flagged files, and the guard that restores project.env and worktree/.git after agent runs.
 - `prompts/` — step prompts (`code-*.md` and `_rules-code.md` replace the report ones in code projects). `{{NAME}}` placeholders are filled from `P_NAME` environment variables by `render` in bin/loop. `_rules.md` is prepended to every writing step; `_files-protocol.md` is appended for agents that answer in file blocks.
+- `README.md` — starter guide for people new to the kit: keep it short and plain. `docs/REFERENCE.md` — every command, setting and safety detail; document new features there.
 - `template/` — a project's starting files (BRIEF, ASSUMPTIONS, AGENDA, DECISIONS, SUMMARY, project.env, AGENTS/CLAUDE/GEMINI/CHANGELOG/README, `.claude/settings.json` for the orchestrator's allowed commands).
 - `config/kit.env.example` — settings; `config/kit.env` is the local copy (git-ignored).
 - `install.sh` — one-time setup.
