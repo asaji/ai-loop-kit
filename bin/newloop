@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # newloop — create a loop project from the ai-loop-kit template.
 #   newloop <name> [--from <folder>] [--orchestrator AGENT] [--workers A,B]
-#                  [--roles alternate|fixed] [--no-github]
+#                  [--roles alternate|fixed|ask] [--no-github]
 #   newloop <name> --type code --repo <app folder> [--base BRANCH]
 #                  [--check "test command"] [--setup "install command"] [...]
 # AGENT is claude, codex or agy. --from copies an existing folder's files
@@ -31,12 +31,14 @@ from=""
 github=$GITHUB_AUTO_CREATE
 orch=$DEFAULT_ORCHESTRATOR
 workers=""
-roles=alternate
+roles=""
 type=research
 REPO=""
 base=""
 check=""
 setup=""
+bpage=""
+bserve=""
 while [ $# -gt 0 ]; do
   case $1 in
     --from) from=${2:-}; shift 2 ;;
@@ -49,13 +51,15 @@ while [ $# -gt 0 ]; do
     --base) base=${2:-}; shift 2 ;;
     --check) check=${2:-}; shift 2 ;;
     --setup) setup=${2:-}; shift 2 ;;
+    --browser-page) bpage=${2:-}; shift 2 ;;
+    --browser-serve) bserve=${2:-}; shift 2 ;;
     -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) name=$1; shift ;;
   esac
 done
 
-[ -n "$name" ] || die "usage: newloop <name> [--from <folder>] [--orchestrator AGENT] [--workers A,B] [--roles alternate|fixed] [--no-github]"
+[ -n "$name" ] || die "usage: newloop <name> [--from <folder>] [--orchestrator AGENT] [--workers A,B] [--roles alternate|fixed|ask] [--no-github]"
 case $type in research|code) ;; *) die "--type must be research or code" ;; esac
 if [ -z "$workers" ]; then
   if [ "$type" = code ]; then workers=claude,codex; else workers=$DEFAULT_WORKERS; fi
@@ -67,7 +71,11 @@ for a in "$orch" "$wa" "$wb"; do
   agent_valid "$a" || die "unknown agent '$a' (use: $AGENTS_KNOWN)"
   agent_installed "$a" || echo "Note: $a ($(agent_bin "$a")) isn't installed on this machine yet."
 done
-case $roles in alternate|fixed) ;; *) die "--roles must be alternate or fixed" ;; esac
+# Code projects: until the user has chosen a building mode, every item asks.
+if [ -z "$roles" ]; then
+  if [ "$type" = code ]; then roles=ask; else roles=alternate; fi
+fi
+case $roles in alternate|fixed|ask) ;; *) die "--roles must be alternate, fixed or ask" ;; esac
 [ "$wa" != "$wb" ] || echo "Note: both workers are $wa. Two different agents catch more of each other's mistakes."
 
 if [ "$type" = code ]; then
@@ -76,14 +84,16 @@ if [ "$type" = code ]; then
   REPO=$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null) || die "--repo is not a git repo"
   [ -n "$base" ] || base=$(repo_git symbolic-ref --short HEAD 2>/dev/null) || die "--repo isn't on a branch; name one with --base"
   repo_git show-ref --verify --quiet "refs/heads/$base" || die "no branch '$base' with commits in $REPO"
-  for v in "$REPO" "$base" "$check" "$setup"; do
-    code_setting_valid "$v" || die "--repo, --base, --check and --setup can't contain double quotes, backslashes, # or line breaks"
+  for v in "$REPO" "$base" "$check" "$setup" "$bpage" "$bserve"; do
+    code_setting_valid "$v" || die "--repo, --base, --check, --setup, --browser-page and --browser-serve can't contain double quotes, backslashes, # or line breaks"
   done
   if ! agent_builds_code "$wa" && ! agent_builds_code "$wb"; then die "a code project needs a worker that can edit files; a custom AGY_CMD can only audit"; fi
   if [ "$roles" = fixed ] && ! agent_builds_code "$wa"; then die "with fixed roles, worker A builds, and a custom AGY_CMD can only audit"; fi
+  browser_page_valid "$bpage" || die "--browser-page must be a file in the app (e.g. web/index.html) or http://localhost:PORT/..."
+  case $bpage in http*) [ -n "$bserve" ] || die "a http page needs --browser-serve, the command that starts the app on that port" ;; esac
   [ -n "$check" ] || echo "Note: no --check command. Set one so passing means tested: loop set $name CHECK_CMD='npm test'"
-elif [ -n "$REPO$base$check$setup" ]; then
-  die "--repo, --base, --check and --setup need --type code"
+elif [ -n "$REPO$base$check$setup$bpage$bserve" ]; then
+  die "--repo, --base, --check, --setup and --browser-* need --type code"
 fi
 
 slug=$(slugify "$name")
@@ -126,6 +136,8 @@ if [ "$type" = code ]; then
   kv_set "$dest/project.env" BASE_BRANCH "$base"
   kv_set "$dest/project.env" SETUP_CMD "$setup"
   kv_set "$dest/project.env" CHECK_CMD "$check"
+  kv_set "$dest/project.env" BROWSER_PAGE "$bpage"
+  kv_set "$dest/project.env" BROWSER_SERVE "$bserve"
 fi
 
 if [ -n "$from" ]; then

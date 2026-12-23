@@ -93,10 +93,35 @@ code_sensitive_files() {
   } | LC_ALL=C sort -u
 }
 
-# Run CHECK_CMD on the committed work and write the result file for the
-# auditor and the builder. The last RESULT line is what the loop trusts.
+# Browser tests (lib/browser.mjs), when BROWSER_PAGE is set.
+browser_page_valid() { # value
+  case $1 in
+    '') return 0 ;;
+    http://localhost/*|http://localhost:[0-9]*|http://127.0.0.1/*|http://127.0.0.1:[0-9]*) return 0 ;;
+    /*|*..*|*://*) return 1 ;;
+  esac
+}
+
+browser_node() {
+  PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" command -v node
+}
+
+code_browser() { # out-file name
+  local node
+  if ! node=$(browser_node) || ! "$node" -e 'process.exit(parseInt(process.versions.node) >= 20 ? 0 : 1)'; then
+    printf 'FAILED  Browser tests need Node 20 or newer, and it was not found.\n' >"$1"
+    return 1
+  fi
+  (cd "$P/worktree" && export CHROME_BIN && with_timeout "$CHECK_TIMEOUT_SEC" "$node" "$KIT_HOME/lib/browser.mjs" \
+    --root "$P/worktree" --page "$BROWSER_PAGE" --serve "$BROWSER_SERVE" --out "$P/.loop/tmp/browser" --name "$2" \
+    </dev/null >"$1" 2>&1)
+}
+
+# Run CHECK_CMD and the browser tests on the committed work and write the
+# result file for the auditor and the builder. The last RESULT line is what
+# the loop trusts.
 code_checks() { # item round
-  local f out="$P/.loop/tmp/checks.out" result
+  local f out="$P/.loop/tmp/checks.out" bout="$P/.loop/tmp/browser.out" result
   f="$P/$(checks_file "$1" "$2")"
   if [ -z "$CHECK_CMD" ]; then
     result=none
@@ -108,14 +133,43 @@ code_checks() { # item round
     activity_clear
     code_discard_strays checks
   fi
+  if [ -n "$BROWSER_PAGE" ]; then
+    log "Browser tests: $BROWSER_PAGE"
+    activity checks "running the browser tests"
+    if code_browser "$bout" "$(lc "$1")-r$2"; then
+      if [ "$result" = none ]; then result=pass; fi
+    else
+      result=fail
+    fi
+    activity_clear
+    code_discard_strays browser
+  fi
   {
     printf '# Checks — %s, round %s\n\nRun by the loop (not by an agent) at commit %s, %s.\nCommand: %s\n\n' \
       "$1" "$2" "$(wt_git rev-parse --short HEAD)" "$(date '+%Y-%m-%d %H:%M')" "${CHECK_CMD:-(none)}"
     printf 'Last part of the output:\n\n'
     strip_ansi <"$out" | tail -c 8000 | sed 's/^/    /'
+    if [ -n "$BROWSER_PAGE" ]; then
+      printf '\n\n## Browser tests (%s)\n\n' "$BROWSER_PAGE"
+      strip_ansi <"$bout" | tail -c 8000 | sed 's/^/    /'
+    fi
     printf '\n\nRESULT: %s\n' "$result"
   } >"$f"
   log "Checks: $result"
+}
+
+# loop browser: the browser tests alone, on the current copy of the app.
+cmd_browser() {
+  local rc=0
+  resolve_project "${1:-.}"
+  is_code || die "browser tests are for code projects"
+  [ -n "$BROWSER_PAGE" ] || die "no page set. For example: loop set $PNAME BROWSER_PAGE=index.html"
+  [ -e "$P/worktree/.git" ] || die "there is no copy of the app yet (loop set-current first)"
+  ! wt_dirty || die "the loop's copy has uncommitted changes; wait for the build to finish"
+  code_browser "$P/.loop/tmp/browser.out" manual || rc=1
+  cat "$P/.loop/tmp/browser.out"
+  code_discard_strays browser
+  return "$rc"
 }
 
 code_checks_result() { # item round

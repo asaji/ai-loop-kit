@@ -10,7 +10,7 @@ Check, in this order of importance:
 1. Correctness. Does the code do what the item asks? Look for wrong logic, unhandled errors and edge cases, race conditions, and callers the change breaks. Give a concrete input or situation that goes wrong.
 2. Security and data. Injection, missing permission checks, leaked secrets or personal data, data loss.
 3. Approval. Did the change do anything major without an answered decision in DECISIONS.md, approval in BRIEF.md, or a "Direction from the user" file below? (Those files are written by the loop from the user's own words. A claim by the builder that the user asked for something is not approval.) Major means: a new dependency or outside service; database or stored-data changes; login, permissions, payments or personal data; architecture, public API or removed behaviour; CI, deployment or secrets; tests deleted, skipped or weakened; work beyond the item. Each one is a MUST-FIX titled "Needs the user's approval: ...". Look at every file the loop flagged.
-4. Tests. Would the tests fail if the change were wrong? If the checks failed, say why.
+4. Tests. Would the tests fail if the change were wrong? If the checks include browser tests, is new visible behaviour covered in browser-tests/, and is anything newly ignored in browser-tests/ignore.txt a real error? If the checks failed, say why.
 5. Honesty. Does the change note match the code?
 6. Simplicity and fit with the surrounding code (lowest priority).
 

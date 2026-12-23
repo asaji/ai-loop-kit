@@ -29,6 +29,7 @@ kit_load_config() {
   : "${CODEX_LABEL:=Codex}"
   : "${CODEX_EXTRA_ARGS:=}"
   : "${AGY_BIN:=agy}"
+  : "${CHROME_BIN:=}"
   : "${AGY_MODEL_ARGS:=${REVIEW_MODEL_ARGS:-}}"
   : "${AGY_EXTRA_ARGS:=}"
   : "${AGY_LABEL:=${REVIEW_MODEL:-Gemini (Antigravity CLI)}}"
