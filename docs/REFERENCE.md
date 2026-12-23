@@ -136,6 +136,7 @@ ai-loop-kit/
 ├── CLAUDE.md · GEMINI.md     # pointers to AGENTS.md for Claude Code and Antigravity
 ├── CHANGELOG.md              # dated log of changes to the kit
 ├── README.md                 # start here
+├── LICENSE                   # MIT
 ├── docs/REFERENCE.md         # this file
 ├── install.sh                # one-time setup
 ├── playbooks/                # what the interactive agent follows

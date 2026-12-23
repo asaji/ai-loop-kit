@@ -12,6 +12,7 @@ This file records dated architectural decisions, bug fixes, and changes for both
 - Codex steps no longer load the user's connected apps or plugins (`--disable apps --disable plugins`), like Claude and Antigravity steps.
 - `install.sh` sets the default team from the agents that are installed.
 - `playbooks/start.md`: covers writing projects and brand-new apps.
+- Added the MIT license, chosen by the user.
 - Why: the user wants others to be able to pick this up easily. The Codex bug showed up when trying a writing project with the real CLIs.
 
 ## 2026-12-22 — Claude Code (Opus 5.6) — Fix before audit, "done when" lists, leaner runs, usage limits; projects in iCloud

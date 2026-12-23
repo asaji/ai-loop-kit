@@ -93,3 +93,7 @@ If `loop` isn't found, open a new terminal, or run `~/ai-loop-kit/bin/loop` inst
 - [docs/REFERENCE.md](docs/REFERENCE.md): app projects and browser tests, all commands and settings, safety details, troubleshooting
 - [CHANGELOG.md](CHANGELOG.md): what changed
 - **Update the kit:** run `git pull`, then `./install.sh`, in the kit folder. Your settings and projects are kept.
+
+## License
+
+[MIT](LICENSE): free to use, change and share.
