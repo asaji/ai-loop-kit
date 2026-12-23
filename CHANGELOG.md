@@ -4,6 +4,12 @@ This file records dated architectural decisions, bug fixes, and changes for both
 
 > **Instruction for AI Agents:** Whenever you modify this repository, append a new dated section (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) at the top of the log below documenting which agent/model made the changes, what changed, and why.
 
+## 2026-12-22 — Claude Code (Opus 5.6) — Docs brought up to date
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.6
+- README: covers apps as well as research, the current Rex layout, the building mode, a browser tests section, the settings for apps, new commands and troubleshooting. AGENTS.md: corrected "only claude and codex can build", added the new settings, commands and test parts. The project template, `newloop --help`, `playbooks/start.md` and `config/kit.env.example` match.
+- Why: the user asked for the docs to be updated; several still described the kit as it was before code projects.
+
 ## 2026-12-22 — Claude Code (Opus 5.6) — The orchestrator asks for the building mode; browser tests
 - **Agent / Tool:** Claude Code
 - **Model:** Claude Opus 5.6
