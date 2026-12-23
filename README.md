@@ -59,6 +59,14 @@ Open it from the Rex app on your Mac or iPhone. When a question blocks an item, 
 ### Where projects go
 The kit folder is only where you start. Each project gets its own folder and git repo in `PROJECTS_DIR` (default `~/ai-projects/<name>`).
 
+To keep projects in iCloud Drive or another synced folder, keep git's own data out of it, because syncing that can corrupt it:
+
+```bash
+loop config PROJECTS_DIR="$HOME/Library/Mobile Documents/com~apple~CloudDocs/Loops" GIT_DATA_DIR="$HOME/GitRepos"
+```
+
+Each new project's git data then goes to `GIT_DATA_DIR/<name>-loop.git`. In iCloud, an app project's private copy of the app (`worktree/`) is marked so that it isn't uploaded. With a synced folder, use the `rex` or `terminal` heartbeat: macOS may stop launchd jobs from reading it.
+
 ## Building apps (code projects)
 
 The same structure can check changes to an existing app: one agent builds, the other audits the code, and you decide.
@@ -71,8 +79,9 @@ Or say "start a loop" and tell the agent it's for an app. The app needs to be a 
 
 Before the first item, the orchestrator asks for your **building mode** (take turns, one builds and the other audits, or ask you every item) and which two agents to use. Then, for each item:
 - The loop makes a branch and a private copy of the app (a git worktree). Your own checkout isn't touched.
-- The builder (one of your two workers) makes the change. The loop commits it and runs your check command.
-- The other worker audits the diff. **An item passes only if the audit passes and the checks don't fail.**
+- The orchestrator writes a short **"done when"** list and shows it to you.
+- The builder (one of your two workers) makes the change. The loop commits it and runs your check command. If the checks fail, the builder gets up to two attempts to fix that before the audit (`CHECK_FIXES`).
+- The other worker audits the diff and checks every "done when" point. **An item passes only if the audit passes, every point the auditor can judge is met, and the checks don't fail.** Points it can't judge are marked "can't tell" for you to check.
 - **Major decisions come to you** through the orchestrator: new dependencies, database changes, login or personal data, architecture, deployment, weakened tests.
 - For an app with a web page, it can also run [browser tests](#browser-tests).
 - When it's done, you can have it open a pull request (`loop pr`). It never merges.
@@ -117,6 +126,7 @@ You can also open any agent in a project folder yourself; whichever you open act
 | `loop start <project>` | Run it (Rex: opens its session with the heartbeat). Research only |
 | `loop stop <project>` | Pause |
 | `loop watch <project>` | Animated live view: who is building, auditing or revising, and how each round went. `--pane` opens it beside your Rex pane; `--demo` plays an example |
+| `loop usage <project>` | Tokens used, per agent and per item |
 | `loop open <project>` | Open its Rex session without starting it |
 | `loop nudge <project>` | Run now instead of at the next tick (after you answer a question) |
 | `loop once <project>` | One full item now, in this terminal. Research only |
@@ -128,7 +138,7 @@ You can also open any agent in a project folder yourself; whichever you open act
 | `loop signoff <project>` | Accept the result: copy the final summary and outputs to `EXPORT_DIR` |
 | `loop reopen <project>` | Wake a finished project to add questions |
 
-Supervised steps the orchestrator uses: `approve`, `review-intake`, `set-current`, `build`, `review`, `finish-item`, `commit`. `newloop <name> --orchestrator claude --workers claude,agy [--from <folder>]` creates a project without the conversation; `newloop --help` shows the options for apps.
+Supervised steps the orchestrator uses: `approve`, `review-intake`, `set-current`, `done-when`, `build`, `review`, `finish-item`, `commit`. `newloop <name> --orchestrator claude --workers claude,agy [--from <folder>]` creates a project without the conversation; `newloop --help` shows the options for apps.
 
 ## Answering questions
 
@@ -141,8 +151,8 @@ Answer through the orchestrator, or type after `- Answer:` yourself (on the Mac,
 ## Settings
 
 - **Per project** (`project.env`, or `loop set`): `ORCHESTRATOR`, `WORKER_A`, `WORKER_B` (`claude` / `codex` / `agy`), `ROLES` (`alternate` / `fixed` / `ask`), `AUTONOMY` (propose / scoped / open), `MAX_ROUNDS` (3), `MAX_ITEMS_PER_DAY` (6), `MAX_DEPTH` (2), `SUMMARY_EVERY` (3), `TICK_MINUTES` (30).
-- **Per app project**, also: `BASE_BRANCH`, `CHECK_CMD` (tests, after every build), `SETUP_CMD` (installs what a fresh copy needs), `CHECK_TIMEOUT_SEC` (900; for the check command and the browser tests, each), `BROWSER_PAGE`, `BROWSER_SERVE`.
-- **Kit-wide** (`config/kit.env`, or `loop config`): projects folder, default team, `HEARTBEAT` (`rex` / `launchd` / `terminal`), models and labels per agent, time limits, `NOTIFY` (`none` / `ntfy`) with quiet hours and digests, GitHub behaviour, `EXPORT_DIR`, `CHROME_BIN` (if Chrome isn't found by itself).
+- **Per app project**, also: `BASE_BRANCH`, `CHECK_CMD` (tests, after every build), `SETUP_CMD` (installs what a fresh copy needs), `CHECK_TIMEOUT_SEC` (900; for the check command and the browser tests, each), `CHECK_FIXES` (2; attempts to fix failed checks before the audit, 0 = none), `BROWSER_PAGE`, `BROWSER_SERVE`.
+- **Kit-wide** (`config/kit.env`, or `loop config`): projects folder (`PROJECTS_DIR`) and where their git data goes (`GIT_DATA_DIR`), default team, `HEARTBEAT` (`rex` / `launchd` / `terminal`), models and labels per agent, time limits, `NOTIFY` (`none` / `ntfy`) with quiet hours and digests, GitHub behaviour, `EXPORT_DIR`, `CHROME_BIN` (if Chrome isn't found by itself).
 
 ### What keeps it running
 - **rex** (default): the heartbeat runs in the project's Rex session; closing the Rex app doesn't stop it. After the computer restarts, run `loop start <project>` again.
@@ -155,7 +165,7 @@ Whichever you pick, the machine must stay awake (e.g. Amphetamine or `sudo pmset
 
 | | Writing steps | Audits |
 |---|---|---|
-| **Claude Code** (`claude -p`) | edits files in the project; file and web tools only, shell denied | read-only tools |
+| **Claude Code** (`claude -p`) | edits files in the project; file and web tools only: no shell, none of your connectors (mail, drive, …) | read-only tools, no connectors |
 | **Codex** (`codex exec`) | sandboxed to the project folder (`workspace-write`) | `read-only` sandbox |
 | **Antigravity** (`agy -p`) | code projects: edits files in the project folder only, shell denied. Research: answers with whole files between markers and the loop writes only the files that step may change | can't change files or run commands |
 
@@ -163,9 +173,9 @@ Every auditor gets its material inside the prompt, and anything an agent changes
 
 ## When does it stop?
 
-- An **item** closes when the audit has no must-fix findings, or after `MAX_ROUNDS` audits (leftover disagreements become a BLOCKING question for you).
+- An **item** closes when the audit has no must-fix findings and no unmet "done when" point, or after `MAX_ROUNDS` audits (leftover disagreements become a BLOCKING question for you).
 - The **project** reaches "ready for sign-off" when the planner finds nothing eligible left, or the summary judges every point of BRIEF.md's definition of done met (or waiting only on you).
-- **Guard rails:** daily item cap, follow-up depth cap, a 40-minute limit per writing step and 20 per audit, a lock so runs never overlap, and an automatic pause after 3 failed runs in a row.
+- **Guard rails:** daily item cap, follow-up depth cap, a 40-minute limit per writing step and 20 per audit, a lock so runs never overlap, and an automatic pause after 3 failed runs in a row, or at once if an agent needs you to sign in. A usage limit doesn't count as a failure: the loop waits and tries again at the next run.
 
 ## Safety
 
@@ -173,7 +183,7 @@ Every auditor gets its material inside the prompt, and anything an agent changes
 - `ASSUMPTIONS.md` is yours: the agents change a value only to apply a decision you answered, and cite it.
 - Every number in a report must carry a source, an assumption id or an [estimate] label; auditors reject unlabelled figures.
 - Keep personal or confidential information about identifiable people (patients, clients, employees) out of projects: everything passes through cloud AI services and, if you use them, GitHub and ntfy.
-- Runs use your agents' plan limits. Lower `MAX_ITEMS_PER_DAY` if you hit them.
+- Runs use your agents' plan limits. `loop usage <project>` shows the tokens per agent; lower `MAX_ITEMS_PER_DAY` if you hit the limits.
 
 ## Troubleshooting
 
@@ -182,6 +192,9 @@ Every auditor gets its material inside the prompt, and anything an agent changes
 - **"No --settings option".** Your Antigravity CLI is too old for the loop to limit what it may change: `agy update`.
 - **"Ask the user who builds".** The project is set to ask for every item (`ROLES=ask`). Tell the orchestrator who builds, or pick a mode: `loop set <project> ROLES=alternate`.
 - **Browser tests fail before they start.** The checks file in `reviews/` says why: Chrome or Node not found, a page that doesn't exist yet, or a port already in use.
+- **"Waiting: … reached its usage limit".** Nothing is broken: research tries again at the next run; for an app, run the step again later or switch that worker.
+- **"Needs you to sign in again".** Open that agent once, sign in, then `loop start <project>` (research) or run the step again (apps).
+- **"Say when it is done".** `loop set-current` needs at least one `--done-when "…"` point. The orchestrator writes them; you can change them with `loop done-when`.
 - **"Paused after 3 failed runs".** Read `.loop/loop.log` and the `.loop/tmp/*.err` files, fix the cause, then `loop start <project>`.
 - **Nothing happens.** `loop status` shows whether a heartbeat is running. With launchd: `launchctl print gui/$(id -u)/com.ailoop.<project>` and `.loop/launchd.log`.
 - **git pull failed.** Usually a GitHub sign-in or network problem, or an edit on GitHub that conflicts with local work. Fix it in the project folder; the loop resumes on its own.
@@ -210,6 +223,8 @@ ai-loop-kit/
 ├── lib/
 │   ├── common.sh             # settings, logging, notifications (bash 3.2 compatible)
 │   ├── agents.sh             # how claude / codex / agy are called
+│   ├── answer.pl · audit.pl # read the agents' JSON answers; write the audit file
+│   ├── usage.sh              # tokens per step; usage limits and sign-in problems
 │   ├── rex.sh                # Rex status and session layout
 │   ├── browser.mjs           # browser tests in headless Chrome (loop browser)
 │   ├── watch.sh · watch.pl   # the live view (loop watch)

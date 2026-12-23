@@ -3,7 +3,7 @@
 Item {{ITEM}} is finished. It was written by {{BUILDER_LABEL}} and audited by {{REVIEWER_LABEL}}. Outcome: {{OUTCOME}} after {{ROUND}} audit round(s) ("pass" means the auditor found no must-fix problems; "maxrounds" means the round limit was reached first). Report: {{REPORT}}. Latest audit: {{LAST_REVIEW}}.
 
 1. Apply any answered decisions (see the house rules).
-2. In {{REPORT}}, set the Status line to "final ({{OUTCOME}}, {{ROUND}} rounds) | Author: {{BUILDER_LABEL}} | Audit: {{REVIEWER_LABEL}} | Updated: {{TODAY}}". If MUST-FIX findings in the latest audit are still unresolved, add a short "## Unresolved audit points" section listing them, and add one BLOCKING "Disagreement: ..." decision covering them unless one already exists.
+2. In {{REPORT}}, set the Status line to "final ({{OUTCOME}}, {{ROUND}} rounds) | Author: {{BUILDER_LABEL}} | Audit: {{REVIEWER_LABEL}} | Updated: {{TODAY}}". If MUST-FIX findings or "done when" points marked NOT MET in the latest audit are still unresolved, add a short "## Unresolved audit points" section listing them, and add one BLOCKING "Disagreement: ..." decision covering them unless one already exists.
 3. In AGENDA.md, move {{ITEM}} to "## Done" as:
    `- [x] {{ITEM}} | <question> → {{REPORT}} (closed {{TODAY}}, {{OUTCOME}} r{{ROUND}})`
 4. Turn the report's "Follow-up questions" and the audit's "Gaps worth a new agenda item" into new agenda items, each with the next free id and the format

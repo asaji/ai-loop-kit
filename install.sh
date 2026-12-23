@@ -14,10 +14,10 @@ warn() { printf '  WARN  %s\n' "$*"; }
 
 echo "ai-loop-kit setup"
 echo "Kit folder: $KIT_HOME"
-case $KIT_HOME in
+case $(git -C "$KIT_HOME" rev-parse --absolute-git-dir 2>/dev/null || true) in
   *"Mobile Documents"*|*CloudStorage*|*"Google Drive"*|*Dropbox*|*OneDrive*)
-    warn "this folder is cloud-synced. For running the loop, a local clone is safer:"
-    echo "          git clone $(git -C "$KIT_HOME" remote get-url origin 2>/dev/null || echo '<repo URL>') ~/ai-projects/ai-loop-kit" ;;
+    warn "this folder's git data is cloud-synced, which can corrupt it. Move it out (run in this folder):"
+    echo "          mkdir -p ~/GitRepos && git init --separate-git-dir ~/GitRepos/ai-loop-kit.git" ;;
 esac
 echo
 

@@ -14,10 +14,14 @@ Rules:
 4. If an item would duplicate finished work, move it to "## Dropped" with a short reason instead.
 5. Choose NONE if nothing eligible remains, or if the reports and SUMMARY.md already meet every point of the Definition of done.
 
-Then write the file .loop/tmp/next containing exactly two lines:
+6. Write 2–5 "done when" points for the item: what must be true for it to be finished, each one something the auditor can check in the finished report (a question answered, a comparison made, a figure sourced). Take them from the item and BRIEF.md. Don't add scope, and leave out what the house rules already require of every report.
+
+Then write the file .loop/tmp/next containing these lines, with one DONE_WHEN line for each point:
 
     ITEM: A-012
     REPORT: reports/a-012-short-slug.md
+    DONE_WHEN: The report states the cost per case for both options, each with a source.
+    DONE_WHEN: It says which option is cheaper at the user's own case volume.
 
 or exactly one line:
 

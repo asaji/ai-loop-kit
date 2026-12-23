@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "properties": {
+    "audit": { "type": "string", "description": "The audit in Markdown: the Findings and Gaps sections" },
+    "done_when": {
+      "type": "array",
+      "description": "One entry for every numbered point under 'Done when' in the material",
+      "items": {
+        "type": "object",
+        "properties": {
+          "number": { "type": "integer" },
+          "status": { "type": "string", "enum": ["met", "not_met", "cant_tell"] },
+          "evidence": { "type": "string" }
+        },
+        "required": ["number", "status", "evidence"],
+        "additionalProperties": false
+      }
+    },
+    "must_fix": { "type": "integer", "description": "Number of MUST-FIX findings" },
+    "verdict": { "type": "string", "enum": ["PASS", "REVISE"] }
+  },
+  "required": ["audit", "done_when", "must_fix", "verdict"],
+  "additionalProperties": false
+}

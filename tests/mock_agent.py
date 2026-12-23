@@ -14,6 +14,27 @@ if args[:1] in (['--version'], ['--help']):
 logdir = os.environ.get('MOCK_LOG_DIR', '/tmp')
 with open(os.path.join(logdir, f'mock-{kind}-args.log'), 'a') as f:
     f.write(repr([a[:60] for a in args]) + '\n')
+schema = '--json-schema' in args or '--output-schema' in args
+
+def finish(text, data=None, error=None):
+    """Print the answer the way the real CLI's JSON mode does."""
+    if kind == 'claude':
+        print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': bool(error), 'result': error or text,
+                          'structured_output': data, 'total_cost_usd': 0.25,
+                          'usage': {'input_tokens': 10, 'cache_creation_input_tokens': 1000,
+                                    'cache_read_input_tokens': 2990, 'output_tokens': 50}}))
+    elif kind == 'codex':
+        print(json.dumps({'type': 'thread.started', 'thread_id': 'x'}))
+        print(json.dumps({'type': 'turn.completed', 'usage': {'input_tokens': 4000, 'cached_input_tokens': 1000, 'output_tokens': 60}}))
+        open(outfile, 'w').write(json.dumps(data) if data else text + '\n')
+    else:
+        r = {'conversation_id': 'x', 'status': 'ERROR' if error else 'SUCCESS', 'response': text,
+             'usage': {'input_tokens': 5000, 'cache_read_tokens': 2000, 'output_tokens': 70}}
+        if data: r['structured_output'] = data
+        if error: r['error'] = error
+        print(json.dumps(r))
+    sys.exit(1 if error else 0)
+
 today = datetime.date.today().isoformat()
 
 outfile = None
@@ -21,9 +42,14 @@ if kind == 'claude':
     prompt = sys.stdin.read()
     allowed = args[args.index('--allowedTools') + 1] if '--allowedTools' in args else ''
     write = 'Write' in allowed
+    assert '--strict-mcp-config' in args and 'Bash' not in args[args.index('--tools') + 1], args
+    if os.environ.get('MOCK_LIMIT'):
+        finish('', error="You've hit your session limit · resets 3pm (America/Los_Angeles)")
+    if os.environ.get('MOCK_SIGNED_OUT'):
+        finish('', error='Not logged in · Please run /login')
 elif kind == 'codex':
     if os.environ.get('MOCK_CODEX_FAIL'):
-        sys.exit('mock codex: signed out')
+        sys.exit('mock codex: something broke')
     assert args[0] == 'exec', args
     prompt = args[-1]
     write = args[args.index('--sandbox') + 1] == 'workspace-write'
@@ -36,7 +62,7 @@ elif kind == 'agy':
     rules = json.loads(args[args.index('--settings') + 1])['permissions']
     with open(os.path.join(logdir, 'agy-rules.log'), 'a') as f:
         f.write(json.dumps(rules) + '\n')
-    assert 'command(*)' in rules['deny'], rules
+    assert 'command(*)' in rules['deny'] and 'mcp(*)' in rules['deny'], rules
     write = f'write_file({os.getcwd()})' in rules['allow']
     if os.environ.get('MOCK_AGY_DENIED'):
         sys.exit(print('no output produced: auto-denied', file=sys.stderr))
@@ -86,7 +112,7 @@ elif '# Step: plan the next item' in prompt:
     if not items:
         files['.loop/tmp/next'] = 'NONE: queue empty\n'
     else:
-        files['.loop/tmp/next'] = f'ITEM: {items[0]}\nREPORT: reports/{items[0].lower()}-mock.md\n'
+        files['.loop/tmp/next'] = f'ITEM: {items[0]}\nREPORT: reports/{items[0].lower()}-mock.md\nDONE_WHEN: The report answers {items[0]}\nDONE_WHEN: 2. It cites é sources\n'
 elif '# Step: build the change' in prompt or '# Step: respond to the audit and fix the code' in prompt:
     first = '# Step: build the change' in prompt
     rep = m(r'Change note: (reports/\S+\.md)')
@@ -106,6 +132,16 @@ elif '# Step: build the change' in prompt or '# Step: respond to the audit and f
             files['.loop/tmp/author-status'] = 'BLOCKED D-001\n'
     else:
         files[m(r'Write (reviews/\S+-response\.md)')] = '| F1 | ACCEPT | fixed |\n'
+    if os.environ.get('MOCK_TAMPER'):
+        files[os.environ['MOCK_TAMPER']] = '1. anything goes\n'
+elif '# Step: fix the failed checks' in prompt:
+    with open(os.path.join(logdir, 'last-fix.prompt'), 'w') as f:
+        f.write(prompt)
+    files['.loop/tmp/author-status'] = 'OK\n'
+    n = m(r'This is attempt (\d+)')
+    want = os.environ.get('MOCK_FIX')          # which attempt works; without it, no code changes
+    if want:
+        files['worktree/app.txt'] = 'fixed\n' if n == want else f'still broken {n}\n'
 elif '# Step: write the first draft' in prompt:
     it = m(r'Item: (A-\d+)'); rep = m(r'Report file: (reports/\S+\.md)')
     block = os.environ.get('MOCK_BLOCK_ITEM') == it and 'D-001' not in rd('DECISIONS.md')
@@ -166,6 +202,12 @@ if files or appends:
     else:
         sys.exit(f'mock {kind}: asked to write files in read mode')
 
-print(text)
-if outfile:
-    open(outfile, 'w').write(text + '\n')
+data = None
+if schema:
+    # An audit as data. MOCK_UNMET names the "done when" point that isn't met.
+    points = re.findall(r'^(\d+)\. ', (re.search(r'^# Done when — .*?(?=^=====)', prompt, re.M | re.S) or [''])[0], re.M)
+    data = {'audit': text.split('## Verdict')[0], 'must_fix': int(re.search(r'MUST_FIX\W*(\d+)', text).group(1)),
+            'verdict': re.search(r'VERDICT\W*(\w+)', text).group(1),
+            'done_when': [{'number': int(p), 'status': 'not_met' if p == os.environ.get('MOCK_UNMET') else 'met',
+                           'evidence': 'seen in the café code'} for p in points]}
+finish(text, data)

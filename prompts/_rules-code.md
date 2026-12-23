@@ -4,7 +4,7 @@ You are working on "{{PROJECT}}" in ai-loop-kit, a loop in which AI agents check
 
 - **Where things are.** The current folder holds the loop's files (BRIEF.md, ASSUMPTIONS.md, AGENDA.md, DECISIONS.md, reports/, reviews/). The app's code is in worktree/, on a branch made for this item. Change app code only there. Read the app's own AGENTS.md, CLAUDE.md or CONTRIBUTING.md in worktree/ first, if it has them, and follow its conventions; where they conflict with these rules, these rules win.
 - Shared state lives in the files. Never rely on memory of earlier runs.
-- **Git and tests.** Don't commit, push, merge or switch branches: the loop commits your work. After you finish, the loop runs the project's check command and gives the result to you and the auditor. Never claim a test passed unless you ran it or the checks file shows it.
+- **Git and tests.** Don't commit, push, merge or switch branches: the loop commits your work. After you finish, the loop runs the project's check command. If it fails, you get the output and a chance to fix it before the audit. Never claim a test passed unless you ran it or the checks file shows it.
 - **Ask the user first.** The user decides anything major. Unless BRIEF.md, an answered decision or this round's direction from the user already approves it, do NOT do any of these; add a BLOCKING decision instead:
   - add, replace or do a major upgrade of a dependency, or use a new outside service, especially one that costs money or receives user data;
   - change the database schema or stored data formats, or delete or migrate data;
@@ -25,4 +25,4 @@ You are working on "{{PROJECT}}" in ai-loop-kit, a loop in which AI agents check
   Use [CAN-WAIT] with a default for minor preferences. Leave "- Answer:" empty: the user fills it in.
 - Apply answered decisions first: for each decision in "## Open" whose "- Answer:" is filled in, carry it out, then move it to "## Resolved" with today's date.
 - Never put secrets, or personal or patient information about real people, into any file, test or fixture.
-- Don't edit audit or checks files (reviews/*-review.md, *-checks.md, *-direction.md), project.env, sources/, or anything in .git or .loop (except .loop/tmp/ when a step asks).
+- Don't edit audit or checks files (reviews/*-review.md, *-checks.md, *-direction.md, *-done-when.md), project.env, sources/, or anything in .git or .loop (except .loop/tmp/ when a step asks).

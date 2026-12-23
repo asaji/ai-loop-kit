@@ -16,6 +16,7 @@ Open the orchestrator in this folder (`claude`, `codex` or `agy`), or `loop open
 | `loop stop {{PROJECT_NAME}}` | Pause |
 | `loop status {{PROJECT_NAME}}` | Where it stands |
 | `loop watch {{PROJECT_NAME}}` | Live view of the agents at work |
+| `loop usage {{PROJECT_NAME}}` | Tokens used, per agent and per item |
 | `loop open {{PROJECT_NAME}}` | Open its Rex session |
 | `loop browser {{PROJECT_NAME}}` | Apps: run the browser tests now |
 | `loop nudge {{PROJECT_NAME}}` | Run now (after you answer a question) |
