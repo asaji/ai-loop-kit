@@ -24,4 +24,4 @@ Write your audit in exactly this format:
 MUST_FIX: <number of MUST-FIX findings>
 VERDICT: PASS
 
-Use "VERDICT: PASS" only when MUST_FIX is 0, otherwise "VERDICT: REVISE". These two lines must be the last lines of your answer. Don't modify any files and don't run commands: reply with the audit text only.
+Use "VERDICT: PASS" only when MUST_FIX is 0, otherwise "VERDICT: REVISE". These two lines must be the last lines of your answer. Don't modify any files, and don't run commands (except to read project files, if that's the only way you can): reply with the audit text only.
