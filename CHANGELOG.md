@@ -4,6 +4,18 @@ This file records dated architectural decisions, bug fixes, and changes for both
 
 > **Instruction for AI Agents:** Whenever you modify this repository, append a new dated section (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) at the top of the log below documenting which agent/model made the changes, what changed, and why.
 
+## 2026-12-22 — Claude Code (Opus 5.6) — Fix before audit, "done when" lists, leaner runs, usage limits; projects in iCloud
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.6
+- **Failed checks are fixed before the audit** (apps): the builder gets the output and up to `CHECK_FIXES` attempts (default 2). It isn't asked when the checks couldn't run on this machine. The auditor sees the first failure too. New `prompts/code-fix.md`.
+- **"Done when" list per item**: the planner writes 2–5 checkable points; supervised items need `loop set-current --done-when`, and `loop done-when` shows or replaces them. The auditor judges each one with evidence, and an unmet one fails the round. Builders can't change the list.
+- **Unattended Claude runs load only their file and web tools**, and none of the user's connectors. Antigravity runs deny connectors too.
+- **Structured answers**: all three CLIs run in JSON mode and audits come back as data against a schema (`lib/answer.pl`, `lib/audit.pl`). A usage limit no longer counts as a failed run; a signed-out agent pauses the project at once with a clear message. `loop usage` and `loop status` show tokens per agent.
+- **Projects in a synced folder**: new `GIT_DATA_DIR` keeps each project's git data elsewhere, and the app copy in `worktree/` is excluded from iCloud. `loop doctor` warns only when git data itself is synced. `newloop` adds the GitHub remote itself, because `gh repo create --source` may not accept such a folder.
+- `tests/smoke.sh`: covers all of this, answers in each CLI's JSON format, and uses a projects folder with a space in its name.
+- Tested with the real CLIs on throwaway apps: each agent building and auditing, and the fix step with Claude Code and Antigravity (Codex passed its checks first time, so its fix step is only covered by the smoke test).
+- Why: the official Claude Code, Codex and Antigravity docs recommend these and the kit lacked them; the user wants loop projects inside the iCloud AI Projects folder.
+
 ## 2026-12-22 — Claude Code (Opus 5.6) — Docs brought up to date
 - **Agent / Tool:** Claude Code
 - **Model:** Claude Opus 5.6

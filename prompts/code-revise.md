@@ -2,6 +2,9 @@
 
 Item: {{ITEM}}. Change note: {{REPORT}}. This is round {{ROUND}} of at most {{MAX_ROUNDS}}. The latest audit, by {{REVIEWER_LABEL}}, is {{LAST_REVIEW}}. The check results for the same version are in {{LAST_CHECKS}}.
 
+Done when (the auditor checks every point; the list is the orchestrator's, so don't edit its file):
+{{DONE_WHEN}}
+
 Direction from the user for this round: {{DIRECTION}}
 
 1. Apply any answered decisions (see the house rules).

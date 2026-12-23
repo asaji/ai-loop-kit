@@ -10,7 +10,7 @@ If it isn't clear from their message, ask in one line: start a new project, cont
 ## 2. Check the setup
 Run `bin/loop doctor` and read it.
 - **Settings missing or `loop` not on PATH**: the kit isn't installed yet. Say what `./install.sh` does (checks tools, creates `config/kit.env`, links `loop` and `newloop` into `~/.local/bin`, installs Claude Code's `/intake` and `/crosscheck` commands) and run it when they agree. If doctor reports that `~/.local/bin` isn't on PATH, keep using `bin/loop` this session and give them the line for `~/.zshrc`.
-- **The kit folder is in a cloud-synced folder** (iCloud, Google Drive, Dropbox): fine for this conversation, but recommend running the loop from a local clone, e.g. `git clone <this repo's URL> ~/ai-projects/ai-loop-kit` (`git remote get-url origin` gives the URL), then installing from there. Offer to do it; don't insist.
+- **A WARN about git data in a cloud-synced folder** (iCloud, Google Drive, Dropbox): the files can sync, but git's own data shouldn't. Offer the fix doctor shows: `GIT_DATA_DIR` for projects, `git init --separate-git-dir` for the kit itself.
 - **Fewer than two agent CLIs**: the loop still works with one (both workers the same agent), but cross-checking is weaker. Mention it.
 
 ## 3. Ask the setup questions
@@ -25,8 +25,9 @@ For the project, first settle the **type** if it isn't obvious: a **research** q
 Only on the first setup (doctor or `bin/loop config` shows the defaults untouched and no `SETUP_DONE=1` in config/kit.env), or if they ask:
 5. **Heartbeat** (what keeps it running): `rex` (default if Rex is installed: a Rex session with the orchestrator, the heartbeat, the live view and both workers, reachable from the Rex iPhone app), `launchd` (macOS background job, survives reboots, no session), or `terminal` (a terminal you keep open).
 6. **Phone alerts**: `none` (default: Rex shows "waiting on you"), or `ntfy` (a push to the free ntfy app for questions that block an item).
-7. **Export folder** for finished results at sign-off (optional), e.g. a Google Drive folder.
-8. **Models** (optional): a specific model for any agent; default is each CLI's own default. For Antigravity the flag is `--model <slug>` (`agy models` lists them).
+7. **Projects folder** (`PROJECTS_DIR`, default `~/ai-projects`): where project folders go. If they want it in a synced folder, also set `GIT_DATA_DIR` to a folder outside it.
+8. **Export folder** for finished results at sign-off (optional), e.g. a Google Drive folder.
+9. **Models** (optional): a specific model for any agent; default is each CLI's own default. For Antigravity the flag is `--model <slug>` (`agy models` lists them).
 
 ## 4. Apply the answers
 - Kit-wide answers: `bin/loop config HEARTBEAT=rex NOTIFY=none EXPORT_DIR="/path" SETUP_DONE=1` (plus `CLAUDE_MODEL=…`, `CODEX_MODEL=…`, `AGY_MODEL_ARGS="--model …"`, `AGY_LABEL="Gemini 4 Neon"` as needed). If they chose ntfy, show the topic (`grep NTFY_TOPIC config/kit.env`), ask them to subscribe in the ntfy app, then run `bin/loop notify-test`.

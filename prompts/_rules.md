@@ -17,5 +17,5 @@ You are working on the research project "{{PROJECT}}" in ai-loop-kit, a loop in 
 
   Tag BLOCKING only when the current item can't continue without the answer, or the answer would change the scope or an assumption other reports depend on. Everything else is [CAN-WAIT] and must have a "Default meanwhile"; mark any text that relies on that default with [provisional: D-007]. Leave "- Answer:" empty: the user fills it in.
 - Apply answered decisions first in every step: for each decision in "## Open" whose "- Answer:" line is filled in, carry it out, then move it to "## Resolved" with today's date.
-- Don't edit audit files (reviews/*-review.md), project.env, anything in .git or .loop (except .loop/tmp/ when a step asks you to write there), or files in sources/ (they are the user's originals). Don't run shell commands.
+- Don't edit audit files (reviews/*-review.md), done-when lists (reviews/*-done-when.md), project.env, anything in .git or .loop (except .loop/tmp/ when a step asks you to write there), or files in sources/ (they are the user's originals). Don't run shell commands.
 - Write plainly for the reader named in BRIEF.md: findings first, then reasoning. Keep reports to what the question needs.

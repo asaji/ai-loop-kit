@@ -2,6 +2,9 @@
 
 Item: {{ITEM}} (find its question in AGENDA.md). Report file: {{REPORT}}. This is round 1 of at most {{MAX_ROUNDS}}. Another agent ({{REVIEWER_LABEL}}) will audit your report independently, so show your sources and reasoning.
 
+Done when (the auditor checks every point; the list is the orchestrator's, so don't edit its file):
+{{DONE_WHEN}}
+
 Direction from the user for this round: {{DIRECTION}}
 
 1. Apply any answered decisions (see the house rules).

@@ -19,7 +19,7 @@ A project run by ai-loop-kit: research, or changes to an app if project.env has 
 - `DECISIONS.md` — questions for the user ([BLOCKING] / [CAN-WAIT]) and the answers.
 - `SUMMARY.md` — the one-page current answer.
 - `reports/` — one report per agenda item (`a-012-slug.md`).
-- `reviews/` — audits (`a-012-r1-review.md`) and the author's responses (`a-012-r1-response.md`). Each file names the agent that wrote it.
+- `reviews/` — each item's "done when" list (`a-012-done-when.md`, changed only with `loop done-when`), audits (`a-012-r1-review.md`) and the author's responses (`a-012-r1-response.md`). Each file names the agent that wrote it.
 - `sources/` — the user's original material. Read-only.
 - `outputs/` — packaged deliverables (decks, memos, spreadsheets) made on request; binary files here are not committed.
 - `project.env` — loop settings. Change them only with `loop set` and only when the user asks.
@@ -33,6 +33,7 @@ Each item: the orchestrator plans → the builder worker drafts → the other wo
 - Run: `loop start {{PROJECT_NAME}}` · pause: `loop stop {{PROJECT_NAME}}` · `loop status {{PROJECT_NAME}}`
 - Live view of the agents: `loop watch {{PROJECT_NAME}}` (`--pane` opens it beside this pane in Rex)
 - Apps: browser tests run after every build when `BROWSER_PAGE` is set; `loop browser {{PROJECT_NAME}}` runs them now
+- Tokens used: `loop usage {{PROJECT_NAME}}`
 - After answering a question: `loop nudge {{PROJECT_NAME}}` (the heartbeat runs now instead of at its next tick)
 - Change the team or limits: `loop set {{PROJECT_NAME}} WORKER_B=codex` (any project.env key)
 - Finish: `loop signoff {{PROJECT_NAME}}` (copies the final summary and outputs to the export folder, if one is set)

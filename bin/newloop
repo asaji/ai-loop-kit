@@ -108,10 +108,15 @@ if [ -n "$from" ]; then
   from=$(cd "$from" && pwd -P)
 fi
 
-if in_cloud_folder "$dest"; then
-  echo "Note: $PROJECTS_DIR is inside a cloud-synced folder. Git and file sync"
-  echo "can conflict (duplicate 'file 2.md' copies, missing files). A plain local"
-  echo "folder is safer: loop config PROJECTS_DIR=/path/to/local/folder"
+gitdir=""
+if [ -n "$GIT_DATA_DIR" ]; then
+  gitdir="$GIT_DATA_DIR/$slug-loop.git"
+  [ ! -e "$gitdir" ] || die "$gitdir already exists: git data of an earlier project called '$slug'. Use another name, or restore that project: git clone \"$gitdir\" \"$dest\""
+fi
+if in_cloud_folder "$dest" && { [ -z "$gitdir" ] || in_cloud_folder "$gitdir"; }; then
+  echo "Note: $PROJECTS_DIR is inside a cloud-synced folder. Syncing git's own"
+  echo "data can corrupt it. Keep that part elsewhere, before making projects:"
+  echo "  loop config GIT_DATA_DIR=/path/outside/the/cloud/folder"
 fi
 
 mkdir -p "$PROJECTS_DIR"
@@ -151,7 +156,8 @@ if [ -n "$from" ]; then
 fi
 
 cd "$dest"
-git init -q -b main 2>/dev/null || { git init -q && git checkout -q -b main; }
+if [ -n "$gitdir" ]; then mkdir -p "$GIT_DATA_DIR"; git init -q --separate-git-dir "$gitdir"; else git init -q; fi
+git symbolic-ref HEAD refs/heads/main
 git add -A
 git commit -q -m "Create $slug from ai-loop-kit"
 
@@ -159,7 +165,10 @@ if [ "$github" = 1 ]; then
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
     repo=$slug
     [ -z "$GITHUB_OWNER" ] || repo="$GITHUB_OWNER/$slug"
-    if gh repo create "$repo" --private --source . --push >/dev/null; then
+    # Not --source: gh doesn't accept a folder whose git data is elsewhere.
+    if url=$(gh repo create "$repo" --private | grep -o 'https://[^ ]*' | tail -n 1) && [ -n "$url" ] &&
+       { [ "$(gh config get git_protocol 2>/dev/null)" != ssh ] || url="git@github.com:${url#https://github.com/}.git"; } &&
+       git remote add origin "$url" && git push -q -u origin main; then
       echo "Created private GitHub repo: $repo"
     else
       echo "GitHub repo creation failed; the project still works locally."
@@ -171,7 +180,7 @@ fi
 
 cat <<EOF
 
-Created $dest
+Created $dest${gitdir:+ (git data: $gitdir)}
 Team: orchestrator $(agent_label "$orch") | worker A $(agent_label "$wa") | worker B $(agent_label "$wb") | roles: $roles
 
 Next: the intake (brief, assumptions, agenda). Either

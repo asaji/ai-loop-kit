@@ -24,6 +24,8 @@ export KIT_HOME
 . "$KIT_HOME/lib/code.sh"
 # shellcheck source=../lib/watch.sh
 . "$KIT_HOME/lib/watch.sh"
+# shellcheck source=../lib/usage.sh
+. "$KIT_HOME/lib/usage.sh"
 kit_load_config
 
 P=""
@@ -36,6 +38,7 @@ loop — an orchestrator and two cross-checking AI workers
 Everyday
   loop list                      All projects and their status
   loop status   [project]        Where a project stands
+  loop usage    [project]        Tokens used, per agent and per item
   loop watch    [project]        Live view: who is working and how the rounds went
                                  (--pane: beside this Rex pane; --once; --demo)
   loop start    <project>        Run it (HEARTBEAT=rex: opens its Rex session)
@@ -57,7 +60,8 @@ Settings and setup
 Supervised steps (used by the orchestrator: intake and crosscheck playbooks)
   loop approve       [project]   Mark the brief approved
   loop review-intake [project]   A worker audits BRIEF/ASSUMPTIONS/AGENDA
-  loop set-current   [project] <ITEM> <REPORT> [--builder A|B]
+  loop set-current   [project] <ITEM> <REPORT> [--builder A|B] --done-when "point" [--done-when ...]
+  loop done-when     [project] ["point" ...]   Show, or replace, the current item's "done when" list
   loop build         [project] [--note "direction"]   The builder writes/revises the current item
   loop review        [project]   The other worker audits the current item
   loop browser       [project]   Code projects: run the browser tests now (also run after every build)
@@ -116,6 +120,7 @@ load_settings() {
   BROWSER_PAGE=$(kv_get "$e" BROWSER_PAGE "")
   BROWSER_SERVE=$(kv_get "$e" BROWSER_SERVE "")
   CHECK_TIMEOUT_SEC=$(int_setting CHECK_TIMEOUT_SEC 900)
+  CHECK_FIXES=$(int_setting CHECK_FIXES 2)
 }
 
 # Code projects run one supervised item at a time for now.
@@ -188,6 +193,25 @@ valid_report() { grep -Eq '^reports/[a-z0-9][a-z0-9._-]*\.md$' <<<"$1"; }
 
 review_file() { printf 'reviews/%s-r%s-review.md' "$(lc "$1")" "$2"; }      # item round
 response_file() { printf 'reviews/%s-r%s-response.md' "$(lc "$1")" "$2"; }  # item round
+
+# The item's "done when" points, numbered. The orchestrator writes them
+# before the work starts; the auditor checks every one.
+done_when_file() { printf 'reviews/%s-done-when.md' "$(lc "$1")"; } # item
+done_when_write() { # item point...
+  local f="$P/$(done_when_file "$1")" n=0 p
+  printf '# Done when — %s\n\n' "$1" >"$f"
+  shift
+  for p in "$@"; do
+    p=$(printf '%s' "$p" | tr '\n\r\t' '   ' | sed -E 's/^[[:space:]]*([-*]|[0-9]+[.)])?[[:space:]]*//; s/[[:space:]]+$//')
+    [ -n "$p" ] || continue
+    n=$((n + 1))
+    printf '%s. %s\n' "$n" "$p" >>"$f"
+  done
+  if [ "$n" -eq 0 ]; then rm -f "$f"; return 1; fi
+}
+done_when_text() { # item
+  sed -n '/^[0-9]*\. /p' "$P/$(done_when_file "$1")" 2>/dev/null || true
+}
 
 history_add() { # event item detail
   printf '%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M')" "$1" "$2" "$3" >>"$P/.loop/history.tsv"
@@ -292,6 +316,9 @@ item_vars() { # sets builder/reviewer labels for the current item
   export P_BUILDER_LABEL P_REVIEWER_LABEL
   P_BUILDER_LABEL=$(agent_label "$(worker_agent "$b")")
   P_REVIEWER_LABEL=$(agent_label "$(worker_agent "$(other_role "$b")")")
+  export P_DONE_WHEN
+  P_DONE_WHEN=$(done_when_text "$(cur_get ITEM)")
+  : "${P_DONE_WHEN:=(none written: use the item itself)}"
 }
 
 # ------------------------------------------------------------ run a step ---
@@ -333,7 +360,9 @@ run_step() {
     fi
   fi
   activity_clear
+  usage_add "$tag" "$agent" "$out"
   if [ "$rc" -eq 0 ]; then
+    step_error_clear
     role_log "$role" "$what: done"
     # Show audits in the worker's pane; writing steps show which files changed.
     if [ "$mode" = read ] && has_text "$out"; then
@@ -344,7 +373,8 @@ run_step() {
   else
     role_log "$role" "$what: FAILED (see .loop/tmp/$tag.out.err)"
     tail -n 15 "$out.err" 2>/dev/null | sed 's/^/    /' >>"$P/.loop/role-$role.log" || true
-    log "$label: '$what' failed or timed out (see .loop/tmp/$tag.out.err)."
+    step_error_set "$label" "$out"
+    log "$label: '$what' failed: $(step_error_text) (details: .loop/tmp/$tag.out.err)"
   fi
   return "$rc"
 }
@@ -435,8 +465,28 @@ $(cat "$P/.loop/digest.txt")"
 
 # ------------------------------------------------------------ failures ---
 
+# A usage limit isn't a fault: the run just waits for a later tick, and
+# nothing counts towards the pause. A signed-out agent can't recover by
+# itself, so that pauses at once.
 record_failure() { # step
-  local n
+  local n kind
+  kind=$(step_error KIND)
+  if [ "$kind" = limit ]; then
+    # Once per wait, not at every tick.
+    if [ "$(tail -n 1 "$P/.loop/history.tsv" 2>/dev/null | cut -f2)" != waiting ]; then
+      history_add waiting "$(cur_get ITEM)" "$1: $(step_error AGENT) is at its usage limit"
+    fi
+    git_commit "Waiting for a usage limit at step: $1" || true
+    return 0
+  fi
+  if [ "$kind" = auth ] && [ "$(get_status)" = active ]; then
+    history_add failed "$(cur_get ITEM)" "$1: $(step_error AGENT) is signed out"
+    set_status paused
+    queue_urgent "Paused: $(step_error_text). Then: loop start $PNAME"
+    stop_agent >/dev/null 2>&1 || true
+    git_commit "Paused at step: $1 (sign-in needed)" || true
+    return 0
+  fi
   n=$(( $(failures) + 1 ))
   printf '%s\n' "$n" >"$P/.loop/failures"
   history_add failed "$(cur_get ITEM)" "$1"
@@ -448,7 +498,7 @@ record_failure() { # step
   git_commit "Run failed at step: $1" || true
 }
 
-reset_failures() { printf '0\n' >"$P/.loop/failures"; }
+reset_failures() { printf '0\n' >"$P/.loop/failures"; step_error_clear; }
 
 # --------------------------------------------------------------- steps ---
 
@@ -490,7 +540,8 @@ park_current() { # decision-id
 
 plan_step() { # sets NEXT_NONE when there is nothing left to do
   NEXT_NONE=""
-  local pf="$P/.loop/tmp/plan.prompt" item report b
+  local pf="$P/.loop/tmp/plan.prompt" item report b line
+  local -a points
   rm -f "$P/.loop/tmp/next"
   export_common_vars
   step_vars "orchestrator (planning the next item)" "$ORCHESTRATOR"
@@ -524,15 +575,18 @@ plan_step() { # sets NEXT_NONE when there is nothing left to do
     record_failure plan
     return 1
   fi
+  points=()
+  while IFS= read -r line; do points+=("$line"); done < <(sed -n 's/^DONE_WHEN:[[:space:]]*//p' "$P/.loop/tmp/next" | tr -d '\r')
+  done_when_write "$item" ${points[@]+"${points[@]}"} || log "The planner wrote no 'done when' points for $item."
   b=$(next_builder)
   cur_write "$item" "$report" 0 "" "$b"
   history_add planned "$item" "$report builder=$b:$(worker_agent "$b")"
   git_commit "Plan: next item $item (builder: $(agent_label "$(worker_agent "$b")"))"
 }
 
-author_step() { # [direction] ; sets AUTHOR_BLOCKED
+author_step() { # [direction] ; sets AUTHOR_BLOCKED AUTHOR_FIXES
   AUTHOR_BLOCKED=""
-  local item report round next st role agent label pf
+  local item report round next role agent label pf
   local rules=_rules draft=author-draft revise=author-revise extra=""
   local -a allowed
   item=$(cur_get ITEM)
@@ -552,6 +606,7 @@ author_step() { # [direction] ; sets AUTHOR_BLOCKED
   P_ROUND=$next
   P_DIRECTION=${1:-"none"}
   rm -f "$P/.loop/tmp/author-status"
+  AUTHOR_FIXES=0
   allowed=("$report" DECISIONS.md ASSUMPTIONS.md .loop/tmp/author-status)
   if is_code; then
     agent_builds_code "$agent" || { log "$label can't build code (it only audits)."; return 1; }
@@ -603,6 +658,17 @@ author_step() { # [direction] ; sets AUTHOR_BLOCKED
   else
     git_commit "$item r$next: $label revision"
   fi
+  read_author_status
+  if is_code; then
+    code_record_direction "$item" "$next" "${1:-}"
+    code_checks "$item" "$next"
+    git_commit "$item r$next: checks $(code_checks_result "$item" "$next")"
+    fix_checks "$item" "$next" "$role" "$agent" "$extra"
+  fi
+}
+
+read_author_status() { # sets AUTHOR_BLOCKED
+  local st
   st=$(head -n 1 "$P/.loop/tmp/author-status" 2>/dev/null | tr -d '\r' || true)
   case $st in
     BLOCKED*)
@@ -610,15 +676,48 @@ author_step() { # [direction] ; sets AUTHOR_BLOCKED
       : "${AUTHOR_BLOCKED:=unknown}"
       ;;
   esac
-  if is_code; then
-    code_record_direction "$item" "$next" "${1:-}"
-    code_checks "$item" "$next"
-    git_commit "$item r$next: checks $(code_checks_result "$item" "$next")"
-  fi
+}
+
+# Failed checks go back to the builder before the audit, up to CHECK_FIXES
+# times, so an audit round isn't spent on what a test already shows. It
+# stops early when the builder is waiting on the user, changes nothing, or
+# the failure isn't in the code (Chrome missing, port in use).
+# Whatever is left goes to the auditor as before.
+fix_checks() { # item round role agent extra-prompt ; sets AUTHOR_FIXES
+  local item=$1 next=$2 role=$3 agent=$4 extra=$5 n=0 before f pf="$P/.loop/tmp/fix.prompt"
+  f=$(checks_file "$item" "$next")
+  while [ "$n" -lt "$CHECK_FIXES" ] && [ -z "$AUTHOR_BLOCKED" ] &&
+        [ "$(code_checks_result "$item" "$next")" = fail ]; do
+    if [ -n "$CHECKS_SETUP_PROBLEM" ]; then
+      log "The checks couldn't run properly on this machine, so the builder isn't asked to fix that (see $f)."
+      return 0
+    fi
+    n=$((n + 1))
+    [ "$n" -gt 1 ] || cp "$P/$f" "$P/.loop/tmp/first-checks.md"
+    export P_FIX=$n P_CHECK_FIXES=$CHECK_FIXES
+    rm -f "$P/.loop/tmp/author-status"
+    { render _rules-code code-fix ${extra:+"$extra"}; embed "$f"; } >"$pf"
+    before=$(wt_git rev-parse HEAD)
+    if ! run_step "$role" "$agent" write "fix-r$next-$n" "$item r$next: fixing failed checks ($n of $CHECK_FIXES)" "$pf"; then
+      # Keep what it managed; the checks below say whether that helped.
+      log "The fix didn't finish; continuing with the checks as they are."
+      CHECK_FIXES=$n
+    fi
+    code_commit "$item r$next: $(agent_label "$agent") (fix $n)" || return 0
+    AUTHOR_FIXES=$n
+    read_author_status
+    if [ "$(wt_git rev-parse HEAD)" = "$before" ]; then
+      log "The builder changed no code; the failure goes to the auditor."
+      git_commit "$item r$next: fix $n changed no code"
+      return 0
+    fi
+    code_checks "$item" "$next" "$n"
+    git_commit "$item r$next: checks after fix $n: $(code_checks_result "$item" "$next")"
+  done
 }
 
 do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
-  local item report round next reviewfile pfile role agent label
+  local item report round next reviewfile pfile role agent label schema="" out
   item=$(cur_get ITEM)
   report=$(cur_get REPORT)
   round=$(cur_get ROUND)
@@ -647,11 +746,15 @@ do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
   else
     P_ROUND_NOTE="This is review round $next. Your previous review and the author's point-by-point response are included. Do not re-raise points the author accepted and fixed. If you still disagree with a point the author rejected, re-raise it once, with your evidence; otherwise drop it."
   fi
+  # A custom AGY_CMD prints text; the CLIs return the audit as data.
+  if [ "$agent" != agy ] || [ -z "$AGY_CMD" ]; then schema="$KIT_HOME/prompts/audit.schema.json"; fi
   {
     if is_code; then render code-review; else render review; fi
+    if [ -n "$schema" ]; then render _audit-data; fi
     printf '\n# Material to audit\n'
     embed BRIEF.md
     embed ASSUMPTIONS.md
+    embed "$(done_when_file "$item")"
     if is_code; then embed AGENDA.md; embed DECISIONS.md; fi
     embed "$report"
     if is_code; then code_embed_change "$item" "$next"; fi
@@ -660,13 +763,14 @@ do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
       embed "$(response_file "$item" "$round")"
     fi
   } >"$pfile"
-  run_step "$role" "$agent" read "review-r$next" "$item r$next: auditing" "$pfile" ||
+  AGENT_SCHEMA=$schema run_step "$role" "$agent" read "review-r$next" "$item r$next: auditing" "$pfile" ||
     { record_failure "review"; return 1; }
   if is_code; then code_discard_strays "review-r$next"; fi
   {
     printf '<!-- Reviewer: %s (worker %s) | Author: %s | %s -->\n\n' "$label" "$role" \
       "$P_BUILDER_LABEL" "$(date '+%Y-%m-%d %H:%M')"
-    cat "$P/.loop/tmp/review-r$next.out"
+    out="$P/.loop/tmp/review-r$next.out"
+    if [ -s "$out.data" ]; then perl "$KIT_HOME/lib/audit.pl" "$out.data" "$P/$(done_when_file "$item")"; else cat "$out"; fi
   } >"$P/$reviewfile"
   LAST_VERDICT=$(review_verdict "$P/$reviewfile")
   LAST_MF=$(review_mustfix "$P/$reviewfile")
@@ -882,7 +986,9 @@ heartbeat_report() { # next-due-epoch
     draft) state=idle; msg="Brief not approved yet: finish the intake in the orchestrator pane." ;;
     approved) state=idle; msg="Approved but not running. Start it with: loop start $PNAME" ;;
     paused)
-      if [ "$(failures)" -ge 3 ]; then
+      if [ "$(step_error KIND)" = auth ]; then
+        state=error; msg="Paused: $(step_error_text). Then: loop start $PNAME"
+      elif [ "$(failures)" -ge 3 ]; then
         state=error; msg="Paused after $(failures) failed runs. See .loop/loop.log, then: loop start $PNAME"
       else
         state=idle; msg="Paused. Resume with: loop start $PNAME"
@@ -892,6 +998,8 @@ heartbeat_report() { # next-due-epoch
       state=idle
       if [ "$(closed_today)" -ge "$MAX_ITEMS_PER_DAY" ]; then
         msg="Daily limit reached ($MAX_ITEMS_PER_DAY items); next run at $(clock_at "$1")"
+      elif [ "$(step_error KIND)" = limit ]; then
+        msg="Waiting: $(step_error_text). Trying again at $(clock_at "$1")"
       else
         msg="Next run at $(clock_at "$1")"
       fi
@@ -1020,12 +1128,15 @@ cmd_status_inner() {
     printf 'Current:   %s -> %s (reviews done: %s) | writes: %s | audits: %s\n' "$item" "$(cur_get REPORT)" \
       "$(cur_get ROUND)" "$(agent_label "$(worker_agent "$b")") ($b)" \
       "$(agent_label "$(worker_agent "$(other_role "$b")")") ($(other_role "$b"))"
+    done_when_text "$item" | sed 's/^/  done when /'
   else
     printf 'Current:   none\n'
   fi
   printf 'Parked:   %s\n' "$(parked_list)"
   printf 'Done:      %s total, %s today\n' "$(closed_total)" "$(closed_today)"
   printf 'Questions: %s blocking, %s can wait (DECISIONS.md)\n' "$ob" "$oc"
+  if [ -n "$(step_error KIND)" ]; then printf 'Problem:   %s\n' "$(step_error_text)"; fi
+  usage_totals "$(today)" | sed 's/^/Today:     /'
   if [ -f "$P/.loop/history.tsv" ] && [ -s "$P/.loop/history.tsv" ]; then
     printf '\nRecent:\n'
     tail -n 6 "$P/.loop/history.tsv" | sed 's/^/  /'
@@ -1142,24 +1253,26 @@ cmd_build() {
   resolve_project "$proj"
   [ -n "$(cur_get ITEM)" ] || die "no current item (loop set-current first)"
   [ "$(cur_get ROUND)" -lt "$MAX_ROUNDS" ] || die "the round limit ($MAX_ROUNDS) is reached; close the item"
-  author_step "$note" || die "the builder step failed; see $P/.loop/loop.log"
+  author_step "$note" || die "the builder step failed: $(step_error_text). Log: $P/.loop/loop.log"
   printf 'BUILDER=%s (%s)\nREPORT=%s\nAUTHOR_STATUS=%s\n' "$(item_builder)" \
     "$(agent_label "$(worker_agent "$(item_builder)")")" "$(cur_get REPORT)" "${AUTHOR_BLOCKED:+BLOCKED $AUTHOR_BLOCKED}"
   if is_code; then
     local n
     n=$(( $(cur_get ROUND) + 1 ))
-    printf 'BRANCH=%s\nCHECKS=%s (%s)\nNEEDS_OK=%s\n' "$(item_branch "$(cur_get ITEM)")" \
-      "$(code_checks_result "$(cur_get ITEM)" "$n")" "$(checks_file "$(cur_get ITEM)" "$n")" \
+    printf 'BRANCH=%s\nCHECKS=%s (%s)\nFIXES=%s\nNEEDS_OK=%s\n' "$(item_branch "$(cur_get ITEM)")" \
+      "$(code_checks_result "$(cur_get ITEM)" "$n")" "$(checks_file "$(cur_get ITEM)" "$n")" "$AUTHOR_FIXES" \
       "$(code_sensitive_files | tr '\n' ';')"
   fi
 }
 
 cmd_review() {
   resolve_project "${1:-.}"
-  do_review || die "review failed; see $P/.loop/loop.log"
+  do_review || die "the audit failed: $(step_error_text). Log: $P/.loop/loop.log"
   printf 'REVIEWER=%s\nVERDICT=%s\nMUST_FIX=%s\nREVIEW=%s\nROUND=%s\n' \
     "$(agent_label "$(worker_agent "$(other_role "$(item_builder)")")")" \
     "$LAST_VERDICT" "$LAST_MF" "$LAST_REVIEW" "$(cur_get ROUND)"
+  # What the auditor said about each "done when" point.
+  perl -ne 'print "DONE_WHEN=$1\n" if (/^## Done when/ .. /^## Verdict/) && /^- (\d+\. (?:MET|NOT MET|CAN.T TELL)\b.*)/' "$P/$LAST_REVIEW"
 }
 
 # The intake audit goes to a worker that isn't the orchestrator (which
@@ -1203,10 +1316,13 @@ cmd_review_intake() {
 
 cmd_set_current() {
   local builder="" a proj=. item report n=0 p1="" p2="" p3=""
+  local -a points
+  points=()
   while [ $# -gt 0 ]; do
     a=$1
     case $a in
       --builder) builder=${2:-}; shift 2 ;;
+      --done-when) points+=("${2:-}"); shift 2 ;;
       *) n=$((n + 1)); case $n in 1) p1=$a ;; 2) p2=$a ;; 3) p3=$a ;; esac; shift ;;
     esac
   done
@@ -1220,16 +1336,34 @@ cmd_set_current() {
     die "ask the user who builds $item, then add --builder A ($(agent_label "$WORKER_A")) or --builder B ($(agent_label "$WORKER_B"))"
   fi
   case $builder in A|B) ;; '') builder=$(next_builder) ;; *) die "--builder must be A or B" ;; esac
+  if [ -z "$(printf '%s' ${points[@]+"${points[@]}"} | tr -d '[:space:]')" ]; then
+    die "say when $item is done: add --done-when \"a point the auditor can check\" (repeat it for each point)"
+  fi
   if is_code; then
     agent_builds_code "$(worker_agent "$builder")" ||
       die "$(agent_label "$(worker_agent "$builder")") can audit code but not build it; use --builder $(other_role "$builder")"
     code_ensure_worktree "$item" || die "couldn't prepare the app's working copy; see the lines above"
   fi
+  done_when_write "$item" "${points[@]}"
   cur_write "$item" "$report" 0 "" "$builder"
   history_add planned "$item" "$report builder=$builder:$(worker_agent "$builder") (supervised)"
   git_commit "Plan: next item $item (supervised)"
   echo "Current item: $item -> $report"
   echo "Writes: $(agent_label "$(worker_agent "$builder")") (worker $builder) | audits: $(agent_label "$(worker_agent "$(other_role "$builder")")") (worker $(other_role "$builder"))"
+}
+
+# loop done-when [project] [point...]: show or replace the current item's list.
+cmd_done_when() {
+  local proj=. item
+  if [ $# -gt 0 ] && { [ -f "$1/project.env" ] || [ -f "$PROJECTS_DIR/$1/project.env" ]; }; then proj=$1; shift; fi
+  resolve_project "$proj"
+  item=$(cur_get ITEM)
+  [ -n "$item" ] || die "no current item"
+  if [ $# -gt 0 ]; then
+    done_when_write "$item" "$@" || die "give at least one point"
+    git_commit "$item: done-when list changed"
+  fi
+  printf 'Done when (%s):\n%s\n' "$item" "$(done_when_text "$item")"
 }
 
 cmd_finish_item() {
@@ -1335,7 +1469,7 @@ cmd_set() {
         agent_valid "$val" || die "$key must be one of: $AGENTS_KNOWN" ;;
       ROLES) case $val in alternate|fixed|ask) ;; *) die "ROLES must be alternate, fixed or ask" ;; esac ;;
       AUTONOMY) case $val in propose|scoped|open) ;; *) die "AUTONOMY must be propose, scoped or open" ;; esac ;;
-      MAX_ROUNDS|MAX_ITEMS_PER_DAY|MAX_DEPTH|SUMMARY_EVERY|TICK_MINUTES)
+      MAX_ROUNDS|MAX_ITEMS_PER_DAY|MAX_DEPTH|SUMMARY_EVERY|TICK_MINUTES|CHECK_FIXES)
         case $val in ''|*[!0-9]*) die "$key must be a whole number" ;; esac ;;
       BASE_BRANCH|SETUP_CMD|CHECK_CMD|CHECK_TIMEOUT_SEC|BROWSER_PAGE|BROWSER_SERVE)
         is_code || die "$key is only for code projects"
@@ -1377,7 +1511,8 @@ kit_setting_valid() { # key value
     SETUP_DONE) case $2 in 0|1) ;; *) return 1 ;; esac ;;
     QUIET_START|QUIET_END|GITHUB_AUTO_CREATE|STEP_TIMEOUT_SEC|REVIEW_TIMEOUT_SEC|CLAUDE_MAX_TURNS)
       case $2 in ''|*[!0-9]*) return 1 ;; esac ;;
-    PROJECTS_DIR|EXPORT_DIR|CLAUDE_MODEL|CODEX_MODEL|AGY_MODEL_ARGS|AGY_EXTRA_ARGS|CODEX_EXTRA_ARGS|\
+    PROJECTS_DIR|GIT_DATA_DIR) case $2 in ''|/*) ;; *) return 1 ;; esac ;;
+    EXPORT_DIR|CLAUDE_MODEL|CODEX_MODEL|AGY_MODEL_ARGS|AGY_EXTRA_ARGS|CODEX_EXTRA_ARGS|\
     CLAUDE_LABEL|CODEX_LABEL|AGY_LABEL|NTFY_TOPIC|NTFY_SERVER|DIGEST_HOURS|GITHUB_OWNER|\
     CLAUDE_BIN|CODEX_BIN|AGY_BIN|REX_BIN|CHROME_BIN) ;;
     *) return 2 ;;
@@ -1389,8 +1524,8 @@ cmd_config() {
   local cfg="$KIT_HOME/config/kit.env" kv key val rc
   if [ $# -eq 0 ]; then
     printf 'Settings file: %s%s\n' "$KIT_CONFIG" "$( [ -f "$cfg" ] || echo ' (no kit.env yet: run ./install.sh)')"
-    printf 'HEARTBEAT=%s\nNOTIFY=%s\nPROJECTS_DIR=%s\nEXPORT_DIR=%s\nDEFAULT_ORCHESTRATOR=%s\nDEFAULT_WORKERS=%s\n' \
-      "$HEARTBEAT" "$NOTIFY" "$PROJECTS_DIR" "$EXPORT_DIR" "$DEFAULT_ORCHESTRATOR" "$DEFAULT_WORKERS"
+    printf 'HEARTBEAT=%s\nNOTIFY=%s\nPROJECTS_DIR=%s\nGIT_DATA_DIR=%s\nEXPORT_DIR=%s\nDEFAULT_ORCHESTRATOR=%s\nDEFAULT_WORKERS=%s\n' \
+      "$HEARTBEAT" "$NOTIFY" "$PROJECTS_DIR" "$GIT_DATA_DIR" "$EXPORT_DIR" "$DEFAULT_ORCHESTRATOR" "$DEFAULT_WORKERS"
     printf 'CLAUDE_MODEL=%s\nCODEX_MODEL=%s\nAGY_MODEL_ARGS=%s\nAGY_LABEL=%s\nSETUP_DONE=%s\n' \
       "$CLAUDE_MODEL" "$CODEX_MODEL" "$AGY_MODEL_ARGS" "$AGY_LABEL" "${SETUP_DONE:-0}"
     return 0
@@ -1412,9 +1547,9 @@ cmd_config() {
 cmd_doctor() {
   local a v n=0 p
   printf 'Kit folder:   %s\n' "$KIT_HOME"
-  if in_cloud_folder "$KIT_HOME"; then
-    printf '              WARN: inside a cloud-synced folder. Fine for reading; for running, a local clone\n'
-    printf '              (e.g. ~/ai-projects/ai-loop-kit) avoids git/sync conflicts.\n'
+  if git_data_in_cloud "$KIT_HOME"; then
+    printf '              WARN: its git data is in a cloud-synced folder, which can corrupt it. Move the git data\n'
+    printf '              out: git init --separate-git-dir ~/GitRepos/ai-loop-kit.git (run in the kit folder)\n'
   fi
   if [ -f "$KIT_HOME/config/kit.env" ]; then printf 'Settings:     config/kit.env\n'
   else printf 'Settings:     MISSING (run ./install.sh)\n'; fi
@@ -1458,7 +1593,18 @@ cmd_doctor() {
   else printf 'Browser:      Chrome not found (needed for browser tests; loop config CHROME_BIN=...)\n'; fi
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then printf 'GitHub CLI:   signed in\n'
   else printf 'GitHub CLI:   not signed in (projects stay local)\n'; fi
-  printf 'Heartbeat:    %s | Notify: %s | Projects: %s\n' "$HEARTBEAT" "$NOTIFY" "$PROJECTS_DIR"
+  printf 'Heartbeat:    %s | Notify: %s\n' "$HEARTBEAT" "$NOTIFY"
+  printf 'Projects:     %s%s\n' "$PROJECTS_DIR" "$([ -d "$PROJECTS_DIR" ] || printf ' (created with the first project)')"
+  printf 'Git data:     %s\n' "${GIT_DATA_DIR:-inside each project}"
+  if in_cloud_folder "$PROJECTS_DIR"; then
+    if [ -z "$GIT_DATA_DIR" ] || in_cloud_folder "$GIT_DATA_DIR"; then
+      printf '              WARN: projects sync to the cloud, and so does their git data, which can corrupt it.\n'
+      printf '              Keep git data outside: loop config GIT_DATA_DIR=/path/outside/the/cloud/folder\n'
+    fi
+    if [ "$HEARTBEAT" = launchd ]; then
+      printf '              WARN: macOS may stop launchd jobs from reading a cloud folder; HEARTBEAT=rex works.\n'
+    fi
+  fi
   printf 'Export:       %s\n' "${EXPORT_DIR:-(not set)}"
   printf 'Defaults:     orchestrator %s | workers %s\n' "$DEFAULT_ORCHESTRATOR" "$DEFAULT_WORKERS"
   if [ "$n" -eq 0 ]; then printf '\nNo agent CLI found: install at least one of claude, codex, agy.\n'; fi
@@ -1474,6 +1620,7 @@ case $cmd in
   once) cmd_once "$@" ;;
   status) cmd_status "$@" ;;
   watch) cmd_watch "$@" ;;
+  usage) cmd_usage "$@" ;;
   list) cmd_list ;;
   start) cmd_start "$@" ;;
   stop) cmd_stop "$@" ;;
@@ -1485,6 +1632,7 @@ case $cmd in
   review) cmd_review "$@" ;;
   review-intake) cmd_review_intake "$@" ;;
   set-current) cmd_set_current "$@" ;;
+  done-when) cmd_done_when "$@" ;;
   finish-item) cmd_finish_item "$@" ;;
   browser) cmd_browser "$@" ;;
   pr) cmd_pr "$@" ;;

@@ -16,6 +16,7 @@ kit_load_config() {
   . "$KIT_CONFIG"
 
   : "${PROJECTS_DIR:=$HOME/ai-projects}"
+  : "${GIT_DATA_DIR:=}"
 
   # Agents. Older kit.env files used AUTHOR_* / REVIEW_* names; they still work.
   : "${CLAUDE_BIN:=claude}"
@@ -136,6 +137,12 @@ in_cloud_folder() { # path
     *"Mobile Documents"*|*CloudStorage*|*"Google Drive"*|*Dropbox*|*OneDrive*) return 0 ;;
   esac
   return 1
+}
+
+# Is the git data of the repo at this path itself in a synced folder? (Work
+# files there are fine when .git points elsewhere: --separate-git-dir.)
+git_data_in_cloud() { # path
+  in_cloud_folder "$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null || true)"
 }
 
 # --------------------------------------------------------- notifications ---
