@@ -3,7 +3,9 @@
 #   newloop <name> [--from <folder>] [--orchestrator AGENT] [--workers A,B]
 #                  [--roles alternate|fixed|ask] [--no-github]
 #   newloop <name> --type code --repo <app folder> [--base BRANCH]
-#                  [--check "test command"] [--setup "install command"] [...]
+#                  [--check "test command"] [--setup "install command"]
+#                  [--browser-page FILE|http://localhost:PORT/]
+#                  [--browser-serve "command that starts the app"] [...]
 # AGENT is claude, codex or agy. --from copies an existing folder's files
 # into sources/ (the original folder is not changed). Then the orchestrator
 # runs the intake (playbooks/intake.md) and you approve the brief.
@@ -53,7 +55,7 @@ while [ $# -gt 0 ]; do
     --setup) setup=${2:-}; shift 2 ;;
     --browser-page) bpage=${2:-}; shift 2 ;;
     --browser-serve) bserve=${2:-}; shift 2 ;;
-    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) name=$1; shift ;;
   esac

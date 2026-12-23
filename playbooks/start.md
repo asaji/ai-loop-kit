@@ -23,7 +23,7 @@ For the project, first settle the **type** if it isn't obvious: a **research** q
 4. **Building mode**, in plain words: **take turns** (`alternate`: the workers swap writer/auditor every item; default for research), **one builds, the other audits** (`fixed`: worker A always writes; ask which one), or **ask me every item** (`ask`; supervised runs only). For code, always ask this one: don't apply a default the user hasn't seen. If they answer "defaults", use `alternate` and tell them.
 
 Only on the first setup (doctor or `bin/loop config` shows the defaults untouched and no `SETUP_DONE=1` in config/kit.env), or if they ask:
-5. **Heartbeat** (what keeps it running): `rex` (default if Rex is installed: a Rex session with the orchestrator, the heartbeat and both workers, reachable from the Rex iPhone app), `launchd` (macOS background job, survives reboots, no session), or `terminal` (a terminal you keep open).
+5. **Heartbeat** (what keeps it running): `rex` (default if Rex is installed: a Rex session with the orchestrator, the heartbeat, the live view and both workers, reachable from the Rex iPhone app), `launchd` (macOS background job, survives reboots, no session), or `terminal` (a terminal you keep open).
 6. **Phone alerts**: `none` (default: Rex shows "waiting on you"), or `ntfy` (a push to the free ntfy app for questions that block an item).
 7. **Export folder** for finished results at sign-off (optional), e.g. a Google Drive folder.
 8. **Models** (optional): a specific model for any agent; default is each CLI's own default. For Antigravity the flag is `--model <slug>` (`agy models` lists them).
@@ -38,7 +38,7 @@ The project starts as a draft. Offer two ways to do the intake (drafting BRIEF, 
 - **In the project's own session**: `bin/loop open <name>` (Rex) or `cd` into the project and start the orchestrator agent there; it picks up the intake itself (the project's AGENTS.md tells it how).
 
 ## 6. Start
-After the user approves the brief (`loop approve <name>`, part of the intake), run `bin/loop start <name>`. With the Rex heartbeat this opens the session `loop-<name>`: the orchestrator pane (where they talk to the loop from now on, also from the Rex iPhone app), the heartbeat pane (runs every TICK_MINUTES and shows "waiting on you" when a question blocks an item), and one log pane per worker. Tell them in a few lines:
+After the user approves the brief (`loop approve <name>`, part of the intake), run `bin/loop start <name>`. With the Rex heartbeat this opens the session `loop-<name>`: the orchestrator pane (where they talk to the loop from now on, also from the Rex iPhone app), the heartbeat pane (runs every TICK_MINUTES and shows "waiting on you" when a question blocks an item), the live view (who is working on what), and one log pane per worker. Tell them in a few lines:
 - talk to the orchestrator pane to check status, answer questions or give direction;
 - `loop stop <name>` pauses, `loop start <name>` resumes;
 - this conversation can end now.
