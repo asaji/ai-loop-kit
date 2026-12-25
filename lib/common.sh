@@ -134,6 +134,27 @@ xml_escape() {
   printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
 }
 
+# Projects made outside PROJECTS_DIR (newloop --in) are listed here, one
+# path per line, so their names work in every command.
+projects_list_file() { printf '%s/config/projects.list' "$KIT_HOME"; }
+
+# Every project folder: those in PROJECTS_DIR, then the listed ones that exist.
+project_dirs() {
+  local f d
+  for f in "$PROJECTS_DIR"/*/project.env; do
+    if [ -f "$f" ]; then dirname "$f"; fi
+  done
+  [ -f "$(projects_list_file)" ] || return 0
+  while IFS= read -r d; do
+    if [ -n "$d" ] && [ -f "$d/project.env" ] && [ "$(dirname "$d")" != "$PROJECTS_DIR" ]; then printf '%s\n' "$d"; fi
+  done <"$(projects_list_file)"
+}
+
+project_by_name() { # name ; prints its folder, or nothing
+  # Reads to the end: stopping early would fail the pipe (pipefail).
+  project_dirs | NAME=$1 perl -ne 'chomp; if (!$n && m{/\Q$ENV{NAME}\E$}) { print "$_\n"; $n = 1 }'
+}
+
 in_cloud_folder() { # path
   case $1 in
     *"Mobile Documents"*|*CloudStorage*|*"Google Drive"*|*Dropbox*|*OneDrive*) return 0 ;;

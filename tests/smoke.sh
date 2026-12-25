@@ -28,7 +28,7 @@ fails=0
 check() { if eval "$2"; then echo "  pass  $1"; else echo "  FAIL  $1"; fails=$((fails + 1)); fi; }
 
 mkdir -p "$T/kit"
-(cd "$KIT" && tar -cf - --exclude .git --exclude config/kit.env .) | (cd "$T/kit" && tar -xf -)
+(cd "$KIT" && tar -cf - --exclude .git --exclude config/kit.env --exclude config/projects.list .) | (cd "$T/kit" && tar -xf -)
 cat >"$T/kit/config/kit.env" <<EOF
 PROJECTS_DIR="$T/my projects"
 GIT_DATA_DIR="$T/git data"
@@ -164,6 +164,15 @@ check "loop set rejects an unknown key" "! '$L' set demo2 FOO=1 >/dev/null 2>&1"
 check "loop config rejects a bad heartbeat" "! '$L' config HEARTBEAT=cron >/dev/null 2>&1"
 check "loop config rejects shell syntax" "! '$L' config 'EXPORT_DIR=\$(touch $T/pwned)' >/dev/null 2>&1 && [ ! -e '$T/pwned' ]"
 check "loop config sets a value" "'$L' config NOTIFY=none >/dev/null && grep -q '^NOTIFY=\"none\"' '$T/kit/config/kit.env'"
+"$N" elsewhere --in "$T/other place/new" --git-data "$T/other git" --no-github >/dev/null
+check "a project can go in another folder, with its git data in a third" "[ -f '$T/other place/new/elsewhere/project.env' ] && [ -d '$T/other git/elsewhere-loop.git/objects' ]"
+(cd / && "$L" status elsewhere >"$T/st8" && "$L" set elsewhere MAX_ROUNDS=2 >/dev/null && "$L" list >"$T/list8") || true
+check "its name works from anywhere" "grep -q 'other place/new/elsewhere' '$T/st8' && grep -q '^MAX_ROUNDS=2' '$T/other place/new/elsewhere/project.env' && grep -q '^elsewhere .*draft' '$T/list8' && grep -q '^demo2 ' '$T/list8'"
+check "a name can't be used twice" "! '$N' elsewhere >/dev/null 2>&1 && ! '$N' demo2 --in '$T/other place' >/dev/null 2>&1"
+"$N" inside --in "$T/my projects" --git-data inside >/dev/null
+check "git data can stay inside the project" "[ -d '$T/my projects/inside/.git' ] && [ \"\$('$L' list | grep -c '^inside ')\" = 1 ]"
+check "a project can't go inside the kit" "! '$N' nope --in '$T/kit/sub' >/dev/null 2>&1 && [ ! -e '$T/kit/sub' ]"
+check "bad locations are refused" "! '$N' nope --github 'a b' >/dev/null 2>&1 && ! '$N' nope --in ../x >/dev/null 2>&1 && ! '$N' nope --git-data '' >/dev/null 2>&1 && [ ! -e '$T/my projects/nope' ]"
 check "loop doctor runs" "'$L' doctor >/dev/null"
 fi
 

@@ -36,13 +36,13 @@ cd ~/ai-loop-kit
 claude        # or: codex, or: agy
 ```
 
-**3. Say "start a loop".** The agent installs the kit, asks a few questions (what you want to do, which agents to use, who builds and who audits) and creates your project. Answer "defaults" if you're unsure.
+**3. Say "start a loop".** The agent installs the kit, then asks a few questions, one step at a time: new or existing project, your goal, where the project folder and its git repo go, and which agents build and audit. Pick an option or type your own answer; "defaults" works too. It shows a summary before it creates anything.
 
 **4. Agree on the plan.** It drafts a short brief with you: the question, what "done" means, and the first items. Another agent checks the brief, and you approve it.
 
 **5. Let it work.** For research, it carries on by itself while your computer is awake, or does one item while you watch. For an app, you go through the items together.
 
-Each project gets its own folder in `~/ai-projects`, not in the kit folder. For your next project, open an agent in the kit folder again and say "start a loop".
+Each project gets its own folder, in `~/ai-projects` unless you choose another place, not in the kit folder. For your next project, open an agent in the kit folder again and say "start a loop".
 
 ## Talking to it
 

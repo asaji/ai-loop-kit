@@ -4,6 +4,16 @@ This file records dated architectural decisions, bug fixes, and changes for both
 
 > **Instruction for AI Agents:** Whenever you modify this repository, append a new dated section (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) at the top of the log below documenting which agent/model made the changes, what changed, and why.
 
+## 2026-12-24 — Claude Code (Opus 5.6) — Structured setup interview; choose where a project and its git repo go
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.6
+- `playbooks/start.md` is now a fixed interview: new or existing, goal (free text), locations, material or app, team, then a summary to confirm before anything is created. Each question has options plus free text, asked with the agent's own question tool or as a numbered list. Existing projects get options that fit their status.
+- `newloop`: `--in`, `--git-data` and `--github` set the project folder, the git data folder and the GitHub repo for one project. Before, these were kit-wide only.
+- Projects outside `PROJECTS_DIR` are kept in `config/projects.list` (git-ignored), so names work everywhere. `loop list` also shows type and folder. A name can be used only once.
+- The user's goal is saved in `sources/setup-notes.md`, and the intake starts from it.
+- `tests/smoke.sh`: a project in another folder, its git data, and refused locations.
+- Why: the user found the free-text start too loose and wants to be asked where the folder and the repo go.
+
 ## 2026-12-24 — Claude Code (Opus 5.6) — Antigravity falls back to Claude at Gemini's usage limit
 - **Agent / Tool:** Claude Code
 - **Model:** Claude Opus 5.6
