@@ -1,7 +1,7 @@
 # AGENTS.md — ai-loop-kit
 
 ## 0. Start here
-If the user opened you (Claude Code, Codex, Antigravity or another agent) in this folder to **start a loop, pick up a project, or set up the kit**, follow [playbooks/start.md](./playbooks/start.md). It walks them through choosing the agents and the orchestrator, creating the project and running the intake. Don't change the kit's own files for that.
+If the user opened you (Claude Code, Codex, Antigravity or another agent) in this folder to **start a loop, pick up a project, or set up the kit**, follow [playbooks/start.md](./playbooks/start.md). It is a structured interview (new or existing, goal, where the folder and git repo go, the team), then a summary to confirm, then the intake. Start it for any opening message that isn't clearly about something else. Don't change the kit's own files for that.
 
 The rest of this file is for **changing the kit itself** (only when the user asks for that).
 
@@ -13,9 +13,9 @@ Stack: bash (must stay compatible with macOS's bash 3.2), perl and standard Unix
 The kit is the engine; each project is a separate git repo created from `template/` by `newloop`. Projects use the installed kit, so improving a prompt or script here changes every project from its next run.
 
 ## 2. Key Files
-- `playbooks/` — instructions for the interactive agent: `start.md` (setup questions, create a project), `intake.md` (draft and approve the brief), `crosscheck.md` (one supervised item), `crosscheck-code.md` (one supervised app change; also the building-mode interview and browser tests), `orchestrator.md` (talking with the user in the project session). Agent-neutral; `claude-commands/` are thin Claude Code wrappers around them.
+- `playbooks/` — instructions for the interactive agent: `start.md` (the setup interview, create or pick up a project), `intake.md` (draft and approve the brief), `crosscheck.md` (one supervised item), `crosscheck-code.md` (one supervised app change; also the building-mode interview and browser tests), `orchestrator.md` (talking with the user in the project session). Agent-neutral; `claude-commands/` are thin Claude Code wrappers around them.
 - `bin/loop` — every runtime command: run (heartbeat), tick, once, start/stop/open/nudge, status/list, doctor, config (kit.env), set (project.env), build, review, review-intake, set-current, done-when, finish-item, pr, usage, browser, watch, commit, approve, reopen, digest, signoff, notify-test.
-- `bin/newloop` — creates `$PROJECTS_DIR/<name>` from `template/` with the chosen team (`--orchestrator`, `--workers A,B`, `--roles`), optionally copying an existing folder into `sources/`; for apps `--type code --repo` plus `--check`, `--setup`, `--base`, `--browser-page`, `--browser-serve`; `git init`; private GitHub repo with `gh`.
+- `bin/newloop` — creates `$PROJECTS_DIR/<name>` from `template/` with the chosen team (`--orchestrator`, `--workers A,B`, `--roles`), optionally copying an existing folder into `sources/`; `--in`, `--git-data` and `--github` place one project elsewhere (paths outside `PROJECTS_DIR` go in the git-ignored `config/projects.list`, read by `project_dirs`); for apps `--type code --repo` plus `--check`, `--setup`, `--base`, `--browser-page`, `--browser-serve`; `git init`; private GitHub repo with `gh`.
 - `lib/common.sh` — config loading (with fallbacks for older setting names), project.env reading and writing, logging, `with_timeout` (perl alarm: macOS has no `timeout`), ANSI stripping, optional ntfy notifications, quiet hours.
 - `lib/agents.sh` — how each agent CLI is called headless in `read` mode (text answer, no file changes) and `write` mode (changes project files); the file-block answer format and `apply_file_blocks`; prompt embedding helpers.
 - `lib/answer.pl`, `lib/audit.pl` — every agent CLI runs in its JSON mode. `answer.pl` turns the output into the answer text (`<step>.out`), the audit as data (`.out.data`), and the error kind and tokens (`.out.meta`); `audit.pl` writes the review file from the data and decides the verdict. Core Perl (JSON::PP) only. The schema is `prompts/audit.schema.json`.

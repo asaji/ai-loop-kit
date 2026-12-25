@@ -1,3 +1,5 @@
 .DS_Store
 # local settings (holds your notification topic and paths)
 config/kit.env
+# projects made outside the projects folder
+config/projects.list

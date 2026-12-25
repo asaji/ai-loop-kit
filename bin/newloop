@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # newloop — create a loop project from the ai-loop-kit template.
 #   newloop <name> [--from <folder>] [--orchestrator AGENT] [--workers A,B]
-#                  [--roles alternate|fixed|ask] [--no-github]
+#                  [--roles alternate|fixed|ask]
+#                  [--in <folder>] [--git-data <folder>|inside]
+#                  [--github [OWNER/]REPO | --no-github]
 #   newloop <name> --type code --repo <app folder> [--base BRANCH]
 #                  [--check "test command"] [--setup "install command"]
 #                  [--browser-page FILE|http://localhost:PORT/]
 #                  [--browser-serve "command that starts the app"] [...]
 # AGENT is claude, codex or agy. --from copies an existing folder's files
-# into sources/ (the original folder is not changed). Then the orchestrator
+# into sources/ (the original folder is not changed). --in is the folder the
+# project folder goes in (default PROJECTS_DIR), --git-data the one its git
+# data goes in (default GIT_DATA_DIR; inside = in the project folder), and
+# --github names its private GitHub repo. Then the orchestrator
 # runs the intake (playbooks/intake.md) and you approve the brief.
 set -euo pipefail
 
@@ -31,6 +36,8 @@ kit_load_config
 name=""
 from=""
 github=$GITHUB_AUTO_CREATE
+ghrepo=""
+parent=$PROJECTS_DIR
 orch=$DEFAULT_ORCHESTRATOR
 workers=""
 roles=""
@@ -48,6 +55,9 @@ while [ $# -gt 0 ]; do
     --workers) workers=${2:-}; shift 2 ;;
     --roles) roles=${2:-}; shift 2 ;;
     --no-github) github=0; shift ;;
+    --github) github=1; ghrepo=${2:-}; shift 2 ;;
+    --in) parent=${2:-}; shift 2 ;;
+    --git-data) GIT_DATA_DIR=${2:-}; [ -n "$GIT_DATA_DIR" ] || die "--git-data needs a folder, or: inside"; shift 2 ;;
     --type) type=${2:-}; shift 2 ;;
     --repo) REPO=${2:-}; shift 2 ;;
     --base) base=${2:-}; shift 2 ;;
@@ -55,7 +65,7 @@ while [ $# -gt 0 ]; do
     --setup) setup=${2:-}; shift 2 ;;
     --browser-page) bpage=${2:-}; shift 2 ;;
     --browser-serve) bserve=${2:-}; shift 2 ;;
-    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) name=$1; shift ;;
   esac
@@ -101,8 +111,37 @@ fi
 slug=$(slugify "$name")
 [ -n "$slug" ] || die "name needs at least one letter or digit"
 [ "$slug" = "$name" ] || echo "Using the name '$slug'."
-dest="$PROJECTS_DIR/$slug"
+# The full path, with links resolved, of a folder that may not exist yet.
+full_path() { # path
+  local p=$1 rest=""
+  case $p in /*) ;; *) p="$PWD/$p" ;; esac
+  case "$p/" in */../*|*/./*) die "use a path without . or .. in it: $1" ;; esac
+  while [ ! -d "$p" ]; do
+    [ ! -e "$p" ] || die "not a folder: $p"
+    rest="/$(basename "$p")$rest"
+    p=$(dirname "$p")
+  done
+  p=$(cd "$p" && pwd -P)
+  printf '%s%s' "${p%/}" "$rest"
+}
+[ -n "$parent" ] || die "--in needs a folder"
+if [ "$parent" != "$PROJECTS_DIR" ]; then
+  parent=$(full_path "$parent") || exit 1
+  if [ "$parent" = "$(full_path "$PROJECTS_DIR")" ]; then parent=$PROJECTS_DIR; fi
+fi
+if [ "$GIT_DATA_DIR" = inside ]; then GIT_DATA_DIR=""
+elif [ -n "$GIT_DATA_DIR" ]; then GIT_DATA_DIR=$(full_path "$GIT_DATA_DIR") || exit 1; fi
+for d in "$KIT_HOME" "$REPO"; do
+  [ -n "$d" ] || continue
+  case "$(full_path "$parent")/" in "$(cd "$d" && pwd -P)"/*) die "the project folder can't go inside $d; pick a folder outside it" ;; esac
+done
+case $ghrepo in *[!A-Za-z0-9._/-]*|*/*/*|/*|*/|-*) die "--github takes a repo name, or OWNER/NAME" ;; esac
+[ "$github" != 1 ] || [ -n "$ghrepo" ] || ghrepo=${GITHUB_OWNER:+$GITHUB_OWNER/}$slug
+dest="$parent/$slug"
 [ ! -e "$dest" ] || die "$dest already exists"
+# Names have to be unique: they also name the Rex session and launchd job.
+other=$(project_by_name "$slug")
+[ -z "$other" ] || die "there is already a project called '$slug': $other"
 if [ -n "$from" ]; then
   [ -d "$from" ] || die "--from folder not found: $from"
   from=$(cd "$from" && pwd -P)
@@ -114,12 +153,12 @@ if [ -n "$GIT_DATA_DIR" ]; then
   [ ! -e "$gitdir" ] || die "$gitdir already exists: git data of an earlier project called '$slug'. Use another name, or restore that project: git clone \"$gitdir\" \"$dest\""
 fi
 if in_cloud_folder "$dest" && { [ -z "$gitdir" ] || in_cloud_folder "$gitdir"; }; then
-  echo "Note: $PROJECTS_DIR is inside a cloud-synced folder. Syncing git's own"
+  echo "Note: $parent is inside a cloud-synced folder. Syncing git's own"
   echo "data can corrupt it. Keep that part elsewhere, before making projects:"
   echo "  loop config GIT_DATA_DIR=/path/outside/the/cloud/folder"
 fi
 
-mkdir -p "$PROJECTS_DIR"
+mkdir -p "$parent"
 cp -R "$KIT_HOME/template" "$dest"
 mkdir -p "$dest/.loop/parked" "$dest/sources" "$dest/reports" "$dest/reviews" "$dest/outputs"
 printf 'draft\n' >"$dest/.loop/status"
@@ -163,8 +202,7 @@ git commit -q -m "Create $slug from ai-loop-kit"
 
 if [ "$github" = 1 ]; then
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-    repo=$slug
-    [ -z "$GITHUB_OWNER" ] || repo="$GITHUB_OWNER/$slug"
+    repo=$ghrepo
     # Not --source: gh doesn't accept a folder whose git data is elsewhere.
     if url=$(gh repo create "$repo" --private | grep -o 'https://[^ ]*' | tail -n 1) && [ -n "$url" ] &&
        { [ "$(gh config get git_protocol 2>/dev/null)" != ssh ] || url="git@github.com:${url#https://github.com/}.git"; } &&
@@ -177,6 +215,8 @@ if [ "$github" = 1 ]; then
     echo "GitHub CLI isn't signed in (gh auth login); skipping the GitHub repo."
   fi
 fi
+
+if [ "$parent" != "$PROJECTS_DIR" ]; then printf '%s\n' "$dest" >>"$(projects_list_file)"; fi
 
 cat <<EOF
 

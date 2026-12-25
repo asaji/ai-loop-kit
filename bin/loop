@@ -70,7 +70,7 @@ Supervised steps (used by the orchestrator: intake and crosscheck playbooks)
   loop commit        [project] <message>
   loop tick          <project>   One scheduled run (what the heartbeat calls)
 
-[project] is a folder path or a name under PROJECTS_DIR; default is the
+[project] is a folder path or a name from loop list; default is the
 current folder. Agents: claude, codex, agy.
 EOF
 }
@@ -78,13 +78,13 @@ EOF
 # ------------------------------------------------------------- project ---
 
 resolve_project() {
-  local a="${1:-.}"
+  local a="${1:-.}" d
   if [ -f "$a/project.env" ]; then
     P=$(cd "$a" && pwd -P)
-  elif [ -f "$PROJECTS_DIR/$a/project.env" ]; then
-    P=$(cd "$PROJECTS_DIR/$a" && pwd -P)
+  elif d=$(project_by_name "$a") && [ -n "$d" ]; then
+    P=$(cd "$d" && pwd -P)
   else
-    die "not a loop project: '$a' (need a folder with project.env, or a name under $PROJECTS_DIR)"
+    die "not a loop project: '$a' (need a folder with project.env, or a name from: loop list)"
   fi
   PNAME=$(basename "$P")
   mkdir -p "$P/.loop/tmp" "$P/.loop/parked"
@@ -1166,12 +1166,12 @@ cmd_status_inner() {
 cmd_status() { resolve_project "${1:-.}"; cmd_status_inner; }
 
 cmd_list() {
-  local f d
-  [ -d "$PROJECTS_DIR" ] || { echo "No projects yet ($PROJECTS_DIR doesn't exist)."; return 0; }
-  for f in "$PROJECTS_DIR"/*/project.env; do
-    [ -f "$f" ] || continue
-    d=$(dirname "$f")
-    printf '%-28s %s\n' "$(basename "$d")" "$(head -n 1 "$d/.loop/status" 2>/dev/null || echo '?')"
+  local d all
+  all=$(project_dirs)
+  [ -n "$all" ] || { echo "No projects yet."; return 0; }
+  printf '%s\n' "$all" | while IFS= read -r d; do
+    printf '%-28s %-10s %-9s %s\n' "$(basename "$d")" "$(head -n 1 "$d/.loop/status" 2>/dev/null || echo '?')" \
+      "$(kv_get "$d/project.env" TYPE research)" "$d"
   done
 }
 
@@ -1375,7 +1375,7 @@ cmd_set_current() {
 # loop done-when [project] [point...]: show or replace the current item's list.
 cmd_done_when() {
   local proj=. item
-  if [ $# -gt 0 ] && { [ -f "$1/project.env" ] || [ -f "$PROJECTS_DIR/$1/project.env" ]; }; then proj=$1; shift; fi
+  if [ $# -gt 0 ] && { [ -f "$1/project.env" ] || [ -n "$(project_by_name "$1")" ]; }; then proj=$1; shift; fi
   resolve_project "$proj"
   item=$(cur_get ITEM)
   [ -n "$item" ] || die "no current item"

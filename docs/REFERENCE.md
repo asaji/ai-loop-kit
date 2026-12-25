@@ -67,6 +67,8 @@ Code projects are supervised only for now (`loop start` refuses them). The check
 
 Supervised steps the orchestrator uses: `approve`, `review-intake`, `set-current`, `done-when`, `build`, `review`, `finish-item`, `commit`. `newloop <name> --orchestrator claude --workers claude,agy [--from <folder>]` creates a project without the conversation; `newloop --help` shows the options for apps.
 
+Where a single project goes: `--in <folder>` (default `PROJECTS_DIR`), `--git-data <folder>` or `--git-data inside` (default `GIT_DATA_DIR`), `--github [owner/]name` or `--no-github`. Projects outside `PROJECTS_DIR` are remembered in `config/projects.list`, so their names work in every command. If you move one, change its line there.
+
 ## Settings
 
 - **Per project** (`project.env`, or `loop set`): `ORCHESTRATOR`, `WORKER_A`, `WORKER_B` (`claude` / `codex` / `agy`), `ROLES` (`alternate` / `fixed` / `ask`), `AUTONOMY` (propose / scoped / open), `MAX_ROUNDS` (3), `MAX_ITEMS_PER_DAY` (6), `MAX_DEPTH` (2), `SUMMARY_EVERY` (3), `TICK_MINUTES` (30).
