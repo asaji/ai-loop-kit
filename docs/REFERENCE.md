@@ -101,11 +101,13 @@ Each new project's git data then goes to `GIT_DATA_DIR/<name>-loop.git`. In iClo
 
 Every auditor gets its material inside the prompt, and anything an agent changes during an audit is set aside with `git stash`. Pin models with `loop config CLAUDE_MODEL=…`, `CODEX_MODEL=…`, `AGY_MODEL_ARGS="--model …"` (`agy models` lists them), and name them in reports with `CLAUDE_LABEL`, `CODEX_LABEL`, `AGY_LABEL`.
 
+**When Gemini hits its usage limit**, the step runs on `AGY_FALLBACK_MODEL` instead (default `claude-opus-5-5-high`), because Antigravity counts Claude and GPT models in a separate pool. Every step tries Gemini first, so it goes back by itself. Audits, commits and `loop status` name the model that did the work, and `loop usage` counts it separately. If the fallback can't run either, the loop waits as before. If your other worker is Claude Code, Claude then checks Claude's work, which is a weaker cross-check; to wait for Gemini instead: `loop config AGY_FALLBACK_MODEL=`. It isn't used when `AGY_MODEL_ARGS` already picks a model from the same pool, or with a custom `AGY_CMD`.
+
 ## When does it stop?
 
 - An **item** closes when the audit has no must-fix findings and no unmet "done when" point, or after `MAX_ROUNDS` audits (leftover disagreements become a BLOCKING question for you).
 - The **project** reaches "ready for sign-off" when the planner finds nothing eligible left, or the summary judges every point of BRIEF.md's definition of done met (or waiting only on you).
-- **Guard rails:** daily item cap, follow-up depth cap, a 40-minute limit per writing step and 20 per audit, a lock so runs never overlap, and an automatic pause after 3 failed runs in a row, or at once if an agent needs you to sign in. A usage limit doesn't count as a failure: the loop waits and tries again at the next run.
+- **Guard rails:** daily item cap, follow-up depth cap, a 40-minute limit per writing step and 20 per audit, a lock so runs never overlap, and an automatic pause after 3 failed runs in a row, or at once if an agent needs you to sign in. A usage limit doesn't count as a failure: Antigravity switches to its fallback model for that step; otherwise the loop waits and tries again at the next run.
 
 ## Safety
 

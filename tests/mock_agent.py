@@ -66,6 +66,14 @@ elif kind == 'agy':
         f.write(json.dumps(rules) + '\n')
     assert 'command(*)' in rules['deny'] and 'mcp(*)' in rules['deny'], rules
     write = f'write_file({os.getcwd()})' in rules['allow']
+    model = args[args.index('--model') + 1] if '--model' in args else ''
+    limit = os.environ.get('MOCK_AGY_LIMIT')
+    if limit and not model.startswith('claude'):
+        finish('', error='Model quota reached. Resets in 3h')
+    if limit == 'both':
+        finish('', error='model not available on your plan')
+    if model:
+        assert '# Stand-in run' in prompt, 'a fallback run must say so'
     if os.environ.get('MOCK_AGY_DENIED'):
         sys.exit(print('no output produced: auto-denied', file=sys.stderr))
 else:

@@ -27,7 +27,7 @@ Only on the first setup (doctor or `bin/loop config` shows the defaults untouche
 6. **Phone alerts**: `none` (default: Rex shows "waiting on you"), or `ntfy` (a push to the free ntfy app for questions that block an item).
 7. **Projects folder** (`PROJECTS_DIR`, default `~/ai-projects`): where project folders go. If they want it in a synced folder, also set `GIT_DATA_DIR` to a folder outside it.
 8. **Export folder** for finished results at sign-off (optional), e.g. a Google Drive folder.
-9. **Models** (optional): a specific model for any agent; default is each CLI's own default. For Antigravity the flag is `--model <slug>` (`agy models` lists them).
+9. **Models** (optional): a specific model for any agent; default is each CLI's own default. For Antigravity the flag is `--model <slug>` (`agy models` lists them). At Gemini's usage limit, steps run on `AGY_FALLBACK_MODEL` (default Claude Opus, from Antigravity's other usage pool); blank means wait instead.
 
 ## 4. Apply the answers
 - Kit-wide answers: `bin/loop config HEARTBEAT=rex NOTIFY=none EXPORT_DIR="/path" SETUP_DONE=1` (plus `CLAUDE_MODEL=…`, `CODEX_MODEL=…`, `AGY_MODEL_ARGS="--model …"`, `AGY_LABEL="Gemini 4 Neon"` as needed). If they chose ntfy, show the topic (`grep NTFY_TOPIC config/kit.env`), ask them to subscribe in the ntfy app, then run `bin/loop notify-test`.
