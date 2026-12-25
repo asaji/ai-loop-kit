@@ -310,12 +310,21 @@ step_vars() { # role-name agent
   P_AGENT_LABEL=$(agent_label "$2")
 }
 
+# Which fallback models did part of the current item's work, from the history.
+stand_ins() { # builder|auditor
+  awk -F'\t' -v i="$(cur_get ITEM)" -v s="$1" '$2 == "fallback" && $3 == i && index($4, s ": ") == 1 {
+      m = substr($4, length(s) + 3); sub(/ stood in .*/, "", m); if (!(m in seen)) { seen[m] = 1; l = l (l ? ", " : "") m } }
+    END { if (l) printf ", with %s standing in for some steps", l }' "$P/.loop/history.tsv" 2>/dev/null || true
+}
+
 item_vars() { # sets builder/reviewer labels for the current item
   local b
   b=$(item_builder)
   export P_BUILDER_LABEL P_REVIEWER_LABEL
   P_BUILDER_LABEL=$(agent_label "$(worker_agent "$b")")
   P_REVIEWER_LABEL=$(agent_label "$(worker_agent "$(other_role "$b")")")
+  P_BUILDER_LABEL="$P_BUILDER_LABEL$(stand_ins builder)"
+  P_REVIEWER_LABEL="$P_REVIEWER_LABEL$(stand_ins auditor)"
   export P_DONE_WHEN
   P_DONE_WHEN=$(done_when_text "$(cur_get ITEM)")
   : "${P_DONE_WHEN:=(none written: use the item itself)}"
@@ -330,9 +339,9 @@ role_log() { # role message
 # run_step role agent mode tag what prompt-file [allowed-file...]
 # role: orchestrator | A | B (whose pane shows it); mode: read | write.
 # Agents that can't edit files unattended answer in file blocks, which
-# are applied here (only the allowed files).
+# are applied here (only the allowed files). Sets STEP_LABEL to who did it.
 run_step() {
-  local role=$1 agent=$2 mode=$3 tag=$4 what=$5 pf=$6 secs out rc=0 label
+  local role=$1 agent=$2 mode=$3 tag=$4 what=$5 pf=$6 secs out rc=0 label side
   shift 6
   out="$P/.loop/tmp/$tag.out"
   label=$(agent_label "$agent")
@@ -360,7 +369,16 @@ run_step() {
     fi
   fi
   activity_clear
-  usage_add "$tag" "$agent" "$out"
+  STEP_LABEL=$label
+  if [ -n "$AGENT_STAND_IN" ]; then
+    STEP_LABEL="$AGENT_STAND_IN, standing in for $label"
+    case $tag in author-*|fix-*) side=builder ;; review-*) side=auditor ;; *) side=$tag ;; esac
+    history_add fallback "$(cur_get ITEM)" "$side: $AGENT_STAND_IN stood in for $label (usage limit)"
+    role_log "$role" "$label is at its usage limit; $AGENT_STAND_IN did this step"
+    usage_add "$tag" agy-fallback "$out"
+  else
+    usage_add "$tag" "$agent" "$out"
+  fi
   if [ "$rc" -eq 0 ]; then
     step_error_clear
     role_log "$role" "$what: done"
@@ -645,6 +663,7 @@ author_step() { # [direction] ; sets AUTHOR_BLOCKED AUTHOR_FIXES
     run_step "$role" "$agent" write "author-r$next" "$item r$next: revising after review" "$pf" "${allowed[@]}" ||
       { record_failure "author revise"; return 1; }
   fi
+  label=$STEP_LABEL
   if is_code; then
     code_commit "$item r$next: $label" || { log "Couldn't commit to $(item_branch "$item")."; return 1; }
   fi
@@ -703,7 +722,7 @@ fix_checks() { # item round role agent extra-prompt ; sets AUTHOR_FIXES
       log "The fix didn't finish; continuing with the checks as they are."
       CHECK_FIXES=$n
     fi
-    code_commit "$item r$next: $(agent_label "$agent") (fix $n)" || return 0
+    code_commit "$item r$next: $STEP_LABEL (fix $n)" || return 0
     AUTHOR_FIXES=$n
     read_author_status
     if [ "$(wt_git rev-parse HEAD)" = "$before" ]; then
@@ -765,6 +784,7 @@ do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
   } >"$pfile"
   AGENT_SCHEMA=$schema run_step "$role" "$agent" read "review-r$next" "$item r$next: auditing" "$pfile" ||
     { record_failure "review"; return 1; }
+  label=$STEP_LABEL
   if is_code; then code_discard_strays "review-r$next"; fi
   {
     printf '<!-- Reviewer: %s (worker %s) | Author: %s | %s -->\n\n' "$label" "$role" \
@@ -1306,11 +1326,11 @@ cmd_review_intake() {
   run_step "$role" "$agent" read intake-review "intake: auditing the setup" "$pfile" ||
     die "intake review failed; see $P/.loop/tmp/intake-review.out.err"
   {
-    printf '<!-- Reviewer: %s (worker %s) | %s -->\n\n' "$(agent_label "$agent")" "$role" "$(date '+%Y-%m-%d %H:%M')"
+    printf '<!-- Reviewer: %s (worker %s) | %s -->\n\n' "$STEP_LABEL" "$role" "$(date '+%Y-%m-%d %H:%M')"
     cat "$P/.loop/tmp/intake-review.out"
   } >"$P/reviews/intake-review.md"
-  git_commit "Intake: $(agent_label "$agent") review"
-  printf 'REVIEWER=%s\nVERDICT=%s\nMUST_FIX=%s\nREVIEW=reviews/intake-review.md\n' "$(agent_label "$agent")" \
+  git_commit "Intake: $STEP_LABEL review"
+  printf 'REVIEWER=%s\nVERDICT=%s\nMUST_FIX=%s\nREVIEW=reviews/intake-review.md\n' "$STEP_LABEL" \
     "$(review_verdict "$P/reviews/intake-review.md")" "$(review_mustfix "$P/reviews/intake-review.md")"
 }
 
@@ -1512,7 +1532,7 @@ kit_setting_valid() { # key value
     QUIET_START|QUIET_END|GITHUB_AUTO_CREATE|STEP_TIMEOUT_SEC|REVIEW_TIMEOUT_SEC|CLAUDE_MAX_TURNS)
       case $2 in ''|*[!0-9]*) return 1 ;; esac ;;
     PROJECTS_DIR|GIT_DATA_DIR) case $2 in ''|/*) ;; *) return 1 ;; esac ;;
-    EXPORT_DIR|CLAUDE_MODEL|CODEX_MODEL|AGY_MODEL_ARGS|AGY_EXTRA_ARGS|CODEX_EXTRA_ARGS|\
+    EXPORT_DIR|CLAUDE_MODEL|CODEX_MODEL|AGY_MODEL_ARGS|AGY_EXTRA_ARGS|AGY_FALLBACK_MODEL|CODEX_EXTRA_ARGS|\
     CLAUDE_LABEL|CODEX_LABEL|AGY_LABEL|NTFY_TOPIC|NTFY_SERVER|DIGEST_HOURS|GITHUB_OWNER|\
     CLAUDE_BIN|CODEX_BIN|AGY_BIN|REX_BIN|CHROME_BIN) ;;
     *) return 2 ;;
@@ -1526,8 +1546,8 @@ cmd_config() {
     printf 'Settings file: %s%s\n' "$KIT_CONFIG" "$( [ -f "$cfg" ] || echo ' (no kit.env yet: run ./install.sh)')"
     printf 'HEARTBEAT=%s\nNOTIFY=%s\nPROJECTS_DIR=%s\nGIT_DATA_DIR=%s\nEXPORT_DIR=%s\nDEFAULT_ORCHESTRATOR=%s\nDEFAULT_WORKERS=%s\n' \
       "$HEARTBEAT" "$NOTIFY" "$PROJECTS_DIR" "$GIT_DATA_DIR" "$EXPORT_DIR" "$DEFAULT_ORCHESTRATOR" "$DEFAULT_WORKERS"
-    printf 'CLAUDE_MODEL=%s\nCODEX_MODEL=%s\nAGY_MODEL_ARGS=%s\nAGY_LABEL=%s\nSETUP_DONE=%s\n' \
-      "$CLAUDE_MODEL" "$CODEX_MODEL" "$AGY_MODEL_ARGS" "$AGY_LABEL" "${SETUP_DONE:-0}"
+    printf 'CLAUDE_MODEL=%s\nCODEX_MODEL=%s\nAGY_MODEL_ARGS=%s\nAGY_LABEL=%s\nAGY_FALLBACK_MODEL=%s\nSETUP_DONE=%s\n' \
+      "$CLAUDE_MODEL" "$CODEX_MODEL" "$AGY_MODEL_ARGS" "$AGY_LABEL" "$AGY_FALLBACK_MODEL" "${SETUP_DONE:-0}"
     return 0
   fi
   [ -f "$cfg" ] || cp "$KIT_HOME/config/kit.env.example" "$cfg"

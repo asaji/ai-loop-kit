@@ -33,6 +33,8 @@ kit_load_config() {
   : "${CHROME_BIN:=}"
   : "${AGY_MODEL_ARGS:=${REVIEW_MODEL_ARGS:-}}"
   : "${AGY_EXTRA_ARGS:=}"
+  # No colon: AGY_FALLBACK_MODEL="" turns the fallback off.
+  : "${AGY_FALLBACK_MODEL=claude-opus-5-5-high}"
   : "${AGY_LABEL:=${REVIEW_MODEL:-Gemini (Antigravity CLI)}}"
   : "${AGY_CMD:=${REVIEW_CMD:-}}"
   : "${STEP_TIMEOUT_SEC:=${AUTHOR_TIMEOUT_SEC:-2400}}"

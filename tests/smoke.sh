@@ -129,6 +129,32 @@ check "it carries on once the limit is over" "grep -q 'closed	A-001	pass' .loop/
 MOCK_SIGNED_OUT=1 "$L" tick . >/dev/null 2>&1 || true
 "$L" status . >"$T/st6"
 check "a signed-out agent pauses at once and says so" "[ \"\$(cat .loop/status)\" = paused ] && grep -q 'Problem: .*sign in again' '$T/st6'"
+
+echo "2c. Antigravity's fallback model"
+"$N" demo5 --workers claude,agy --roles fixed >/dev/null
+cd "$T/my projects/demo5"
+add_items "A-001 Only question"
+"$L" approve . >/dev/null 2>&1
+"$L" start demo5 >/dev/null 2>&1
+for _ in 1 2 3 4; do MOCK_AGY_LIMIT=both "$L" tick . >/dev/null 2>&1 || true; done
+"$L" status . >"$T/st7"
+check "a failing fallback still counts as waiting for the limit" "[ \"\$(cat .loop/status)\" = active ] && [ \"\$(cat .loop/failures 2>/dev/null || echo 0)\" = 0 ] && grep -q 'Problem: .*usage limit.*quota reached.*fallback .* failed too: model not available' '$T/st7'"
+"$L" config AGY_FALLBACK_MODEL= >/dev/null
+: >"$T/mock-agy-args.log"
+MOCK_AGY_LIMIT=1 "$L" tick . >/dev/null 2>&1 || true
+check "a blank fallback model turns it off" "[ -s '$T/mock-agy-args.log' ] && ! grep -q claude-opus '$T/mock-agy-args.log' && ! grep -q fallback .loop/history.tsv"
+"$L" config AGY_FALLBACK_MODEL=claude-opus-5-5-high >/dev/null
+MOCK_AGY_LIMIT=1 "$L" tick . >/dev/null 2>&1
+"$L" usage . >"$T/usage5"
+check "the fallback model audits when Gemini is at its limit" "grep -q 'closed	A-001	pass' .loop/history.tsv && grep -q 'fallback	A-001	auditor: claude-opus-5-5-high' .loop/history.tsv"
+check "the audit names the model that did it" "grep -q 'Reviewer: claude-opus-5-5-high (Antigravity CLI), standing in for Gemini' reviews/a-001-r1-review.md && grep -q 'Antigravity fallback model: ' '$T/usage5'"
+check "the next steps are told about the stand-in" "grep -q 'Gemini (Antigravity CLI), with claude-opus-5-5-high (Antigravity CLI) standing in' .loop/tmp/close.prompt"
+"$N" demo6 --workers agy,claude --roles fixed >/dev/null
+cd "$T/my projects/demo6"
+add_items "A-001 Only question"
+"$L" approve . >/dev/null 2>&1
+MOCK_AGY_LIMIT=1 "$L" once . >/dev/null 2>&1
+check "the fallback model writes reports too" "grep -q 'closed	A-001	pass' .loop/history.tsv && grep -q 'fallback	A-001	builder: ' .loop/history.tsv && [ -z \"\$(git status --porcelain)\" ]"
 cd "$T/my projects/demo2"
 
 echo "3. Settings"

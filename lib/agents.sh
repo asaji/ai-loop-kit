@@ -85,7 +85,49 @@ agent_interactive_cmd() { # agent
 # diagnostics in out-file.err, and the outcome in out-file.meta (error kind,
 # tokens; see lib/answer.pl). With AGENT_SCHEMA set to a JSON schema file,
 # the answer is also in out-file.data.
+# When Antigravity is at its usage limit, the step runs once more on
+# AGY_FALLBACK_MODEL, and AGENT_STAND_IN is set to that model's label.
 agent_exec() {
+  local agent=$1 mode=$2 pf=$3 out=$4 secs=$5 msg
+  AGENT_STAND_IN=""
+  if _agent_exec "$@"; then return 0; fi
+  [ "$agent" = agy ] && [ "$(agent_meta "$out" KIND)" = limit ] && agy_can_fall_back || return 1
+  log "$AGY_LABEL is at its usage limit; running this step on $AGY_FALLBACK_MODEL instead."
+  cp "$out.meta" "$out.limit"
+  cp "$out.err" "$out.limit.err"
+  {
+    cat "$pf"
+    printf '\n# Stand-in run\nYou are %s, standing in for %s, which reached its usage limit. Where these instructions give that name as yours (for example as the author of a file), write your own name instead. That run may have stopped partway: if files for this step already hold partial work, check it and finish it.\n' \
+      "$(agy_fallback_label)" "$AGY_LABEL"
+  } >"$pf.fallback"
+  if AGY_MODEL_ARGS="--model $AGY_FALLBACK_MODEL" _agent_exec agy "$mode" "$pf.fallback" "$out" "$secs"; then
+    AGENT_STAND_IN=$(agy_fallback_label)
+    return 0
+  fi
+  # Whatever stopped the stand-in, the cause is still the limit: keep that
+  # as the outcome, so the loop waits instead of counting a failure.
+  msg=$(agent_meta "$out" MSG)
+  cat "$out.limit.err" >>"$out.err"
+  sed '/^MSG=/d' "$out.limit" >"$out.meta"
+  printf 'MSG=%s; the fallback %s failed too: %s\n' "$(sed -n 's/^MSG=//p' "$out.limit")" \
+    "$AGY_FALLBACK_MODEL" "${msg:-no answer}" >>"$out.meta"
+  return 1
+}
+
+agy_fallback_label() { printf '%s (Antigravity CLI)' "$AGY_FALLBACK_MODEL"; }
+
+# Antigravity has one usage pool for Gemini and one for all other models.
+agy_pool() { # model name or flags
+  case $(lc "$1") in *claude*|*gpt*) echo other ;; *) echo gemini ;; esac
+}
+
+# A fallback only helps when it draws on the other pool.
+agy_can_fall_back() {
+  [ -n "$AGY_FALLBACK_MODEL" ] && [ -z "$AGY_CMD" ] &&
+    [ "$(agy_pool "$AGY_FALLBACK_MODEL")" != "$(agy_pool "$AGY_MODEL_ARGS")" ]
+}
+
+_agent_exec() {
   local agent=$1 mode=$2 pf=$3 out=$4 secs=$5 rc=0
   : >"$out"
   : >"$out.err"

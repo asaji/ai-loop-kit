@@ -2,7 +2,7 @@
 # Sourced by bin/loop after lib/watch.sh. bash 3.2 compatible.
 #
 # .loop/usage.tsv: time, item, step, agent, input tokens (cached ones
-# included), cached input, output, Claude's own cost estimate in dollars.
+# included; agy-fallback = Antigravity's fallback model), cached input, output, Claude's own cost estimate in dollars.
 # .loop/tmp/last-error (git-ignored): KIND, AGENT and MSG of the last failed
 # step; removed by the next step that works.
 
@@ -19,7 +19,7 @@ usage_add() { # tag agent out-file
 usage_totals() { # prefix
   [ -s "$P/.loop/usage.tsv" ] || return 0
   PRE=$1 CL=$CLAUDE_LABEL CX=$CODEX_LABEL AG=$AGY_LABEL perl -ne '
-    BEGIN { %L = (claude => $ENV{CL}, codex => $ENV{CX}, agy => $ENV{AG}) }
+    BEGIN { %L = (claude => $ENV{CL}, codex => $ENV{CX}, agy => $ENV{AG}, "agy-fallback" => "Antigravity fallback model") }
     chomp; next unless index($_, $ENV{PRE}) == 0;
     my @f = split /\t/, $_, -1; next if @f < 8;
     my $t = $T{$f[3]} ||= [0, 0, 0, 0, 0];

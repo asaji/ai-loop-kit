@@ -4,6 +4,16 @@ This file records dated architectural decisions, bug fixes, and changes for both
 
 > **Instruction for AI Agents:** Whenever you modify this repository, append a new dated section (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) at the top of the log below documenting which agent/model made the changes, what changed, and why.
 
+## 2026-12-24 — Claude Code (Opus 5.6) — Antigravity falls back to Claude at Gemini's usage limit
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.6
+- New kit setting `AGY_FALLBACK_MODEL`, on by default (`claude-opus-5-5-high`), also for existing kit.env files. When an Antigravity step fails with a usage limit, `agent_exec` runs it once more on that model, which draws on Antigravity's separate Claude/GPT pool. The next step tries Gemini first again. Blank turns it off.
+- The model that did the work is named in audits, commits, later prompts and a `fallback` line in the history; `loop usage` counts it separately.
+- If the fallback fails too, the outcome stays "usage limit", so the project waits and isn't paused.
+- Not used when the main model is already in the same pool, or with a custom `AGY_CMD`.
+- `tests/smoke.sh`: auditing and writing on the fallback, a failing fallback, and turning it off.
+- Why: the user asked for it as the default. Known trade-off: with Claude Code as the other worker, Claude then audits Claude.
+
 ## 2026-12-22 — Claude Code (Opus 5.6) — Docs for newcomers; Codex can write research reports
 - **Agent / Tool:** Claude Code
 - **Model:** Claude Opus 5.6
