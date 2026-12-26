@@ -4,6 +4,13 @@ This file records dated architectural decisions, bug fixes, and changes for both
 
 > **Instruction for AI Agents:** Whenever you modify this repository, append a new dated section (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) at the top of the log below documenting which agent/model made the changes, what changed, and why.
 
+## 2026-12-26 — Claude Code (Opus 5.6) — Browser tests no longer wait for requests of a page they left
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.6
+- `lib/browser.mjs`: when the main page navigates, requests that belong to the previous page no longer count as loading. Chrome doesn't always report their end, so every later step waited the full 5 seconds and a longer test could pass its 30-second limit.
+- No new test: the stall depends on timing in Chrome (a favicon still loading when the test moves on). Checked by repeating a real test that stalled: 0 of 24 runs timed out with the fix.
+- Why: a listings test in the asaji-me project failed now and then, also on its main branch, and a failed check fails the audit round.
+
 ## 2026-12-24 — Claude Code (Opus 5.6) — Structured setup interview; choose where a project and its git repo go
 - **Agent / Tool:** Claude Code
 - **Model:** Claude Opus 5.6
