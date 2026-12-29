@@ -167,9 +167,15 @@ printf 'draft\n' >"$dest/.loop/status"
 : >"$dest/.loop/parked/.gitkeep"
 
 created=$(date +%F)
+# The kit's loop command, ready for a shell: inside $HOME as "$HOME/...",
+# so the same AGENTS.md works on a Mac with another user name.
+case $(home_path "$KIT_HOME") in
+  '~/'*) kit_loop="\"\$HOME/$(home_path "$KIT_HOME" | cut -c3-)/bin/loop\"" ;;
+  *) kit_loop="\"$KIT_HOME/bin/loop\"" ;;
+esac
 for f in "$dest"/*.md; do
-  NAME="$slug" CREATED="$created" KH="$KIT_HOME" \
-    perl -pi -e 's/\{\{PROJECT_NAME\}\}/$ENV{NAME}/g; s/\{\{CREATED\}\}/$ENV{CREATED}/g; s/\{\{KIT_HOME\}\}/$ENV{KH}/g' "$f"
+  NAME="$slug" CREATED="$created" KH="$(home_path "$KIT_HOME")" KL="$kit_loop" \
+    perl -pi -e 's/\{\{PROJECT_NAME\}\}/$ENV{NAME}/g; s/\{\{CREATED\}\}/$ENV{CREATED}/g; s/\{\{KIT_LOOP\}\}/$ENV{KL}/g; s/\{\{KIT_HOME\}\}/$ENV{KH}/g' "$f"
 done
 kv_set "$dest/project.env" ORCHESTRATOR "$orch"
 kv_set "$dest/project.env" WORKER_A "$wa"
@@ -178,7 +184,7 @@ kv_set "$dest/project.env" ROLES "$roles"
 if [ "$type" = code ]; then
   printf '\n# Code project: the app this loop changes, and the commands the loop runs in\n# its own copy of it (setup when the copy is made, check after every build).\n' >>"$dest/project.env"
   kv_set "$dest/project.env" TYPE code
-  kv_set "$dest/project.env" REPO "$REPO"
+  kv_set "$dest/project.env" REPO "$(home_path "$REPO")"
   kv_set "$dest/project.env" BASE_BRANCH "$base"
   kv_set "$dest/project.env" SETUP_CMD "$setup"
   kv_set "$dest/project.env" CHECK_CMD "$check"

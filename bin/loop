@@ -113,7 +113,7 @@ load_settings() {
   ROLES=$(kv_get "$e" ROLES alternate)
   case $ROLES in alternate|fixed|ask) ;; *) ROLES=alternate ;; esac
   TYPE=$(kv_get "$e" TYPE research)
-  REPO=$(kv_get "$e" REPO "")
+  REPO=$(expand_home "$(kv_get "$e" REPO "")")
   BASE_BRANCH=$(kv_get "$e" BASE_BRANCH main)
   SETUP_CMD=$(kv_get "$e" SETUP_CMD "")
   CHECK_CMD=$(kv_get "$e" CHECK_CMD "")
@@ -1531,7 +1531,7 @@ kit_setting_valid() { # key value
     SETUP_DONE) case $2 in 0|1) ;; *) return 1 ;; esac ;;
     QUIET_START|QUIET_END|GITHUB_AUTO_CREATE|STEP_TIMEOUT_SEC|REVIEW_TIMEOUT_SEC|CLAUDE_MAX_TURNS)
       case $2 in ''|*[!0-9]*) return 1 ;; esac ;;
-    PROJECTS_DIR|GIT_DATA_DIR) case $2 in ''|/*) ;; *) return 1 ;; esac ;;
+    PROJECTS_DIR|GIT_DATA_DIR) case $2 in ''|/*|'~'|'~/'*) ;; *) return 1 ;; esac ;;
     EXPORT_DIR|CLAUDE_MODEL|CODEX_MODEL|AGY_MODEL_ARGS|AGY_EXTRA_ARGS|AGY_FALLBACK_MODEL|CODEX_EXTRA_ARGS|\
     CLAUDE_LABEL|CODEX_LABEL|AGY_LABEL|NTFY_TOPIC|NTFY_SERVER|DIGEST_HOURS|GITHUB_OWNER|\
     CLAUDE_BIN|CODEX_BIN|AGY_BIN|REX_BIN|CHROME_BIN) ;;
@@ -1559,6 +1559,7 @@ cmd_config() {
     kit_setting_valid "$key" "$val" || rc=$?
     if [ "$rc" -eq 2 ]; then die "unknown kit setting '$key'"; fi
     if [ "$rc" -ne 0 ]; then die "invalid value for $key: '$val'"; fi
+    case $key in PROJECTS_DIR|GIT_DATA_DIR|EXPORT_DIR) val=$(home_path "$val") ;; esac
     kv_set "$cfg" "$key" "$val" '"'
     echo "Set $key=\"$val\" in config/kit.env"
   done

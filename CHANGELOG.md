@@ -4,6 +4,15 @@ This file records dated architectural decisions, bug fixes, and changes for both
 
 > **Instruction for AI Agents:** Whenever you modify this repository, append a new dated section (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) at the top of the log below documenting which agent/model made the changes, what changed, and why.
 
+## 2026-12-28 — Claude Code (Opus 5.5) — Paths that work on two Macs with different user names
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.5
+- `lib/common.sh`: `expand_home` and `home_path`. `PROJECTS_DIR`, `GIT_DATA_DIR` and `EXPORT_DIR` in kit.env may start with `~/`; `loop config` writes paths in the home folder that way.
+- `bin/loop`: `REPO` in project.env may start with `~/`. `bin/newloop` writes it that way, writes the kit path in a new project's AGENTS.md as `~/...`, and the loop command there as `"$HOME/.../bin/loop"` (template placeholder `{{KIT_LOOP}}`).
+- `lib/code.sh`: a `worktree/` made where the app lived at another path is relinked with `git worktree repair` before use.
+- `tests/smoke.sh`: a code project made with its app in the home folder gets `~` paths, and `loop status` finds the app.
+- Why: the user keeps `~/aidrive` in step between two Macs whose home folders are `/Users/asaji` and `/Users/asajim1`. Absolute paths written on one Mac (kit.env, project.env, AGENTS.md) left every project unfindable on the other.
+
 ## 2026-12-26 — Claude Code (Opus 5.6) — Browser tests no longer wait for requests of a page they left
 - **Agent / Tool:** Claude Code
 - **Model:** Claude Opus 5.6

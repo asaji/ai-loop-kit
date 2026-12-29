@@ -3,7 +3,7 @@
 ## 0. If you are an AI agent opened in this folder: you are the orchestrator
 This is an ai-loop-kit project (kit: `{{KIT_HOME}}`). Whichever agent the user opens here (Claude Code, Codex or Antigravity) acts as the project's **orchestrator**: the user talks to you to see where things stand, answer questions, give direction and run supervised steps.
 
-1. Run `loop status .` (the `loop` command; if it isn't on PATH use `"{{KIT_HOME}}/bin/loop"`).
+1. Run `loop status .` (the `loop` command; if it isn't on PATH use `{{KIT_LOOP}}`).
 2. `ORCHESTRATOR=` in project.env names the agent that runs the orchestrator's unattended steps. If that isn't you, tell the user in one line and offer `loop set . ORCHESTRATOR=<your agent>`; either way you can still act as the orchestrator in this conversation.
 3. If the status is **draft**, the brief isn't set up yet: follow `{{KIT_HOME}}/playbooks/intake.md`.
 4. Otherwise follow `{{KIT_HOME}}/playbooks/orchestrator.md`. For one supervised item, follow `{{KIT_HOME}}/playbooks/crosscheck.md`.

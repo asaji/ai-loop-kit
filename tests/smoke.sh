@@ -212,6 +212,11 @@ chmod +x "$T/bin/gh"
 W="$T/my projects/apploop/worktree"
 check "code project needs a repo" "! '$N' nope --type code >/dev/null 2>&1"
 check "a custom AGY_CMD can't be the only builder" "! AGY_CMD=cat '$N' nope --type code --repo '$T/my app' --workers agy,agy >/dev/null 2>&1"
+HOME="$T" "$N" homeloop --type code --repo "$T/my app" >/dev/null
+check "paths in the home folder are written with ~ (works on a Mac with another user name)" "grep -q '^REPO=~/my app\$' '$T/my projects/homeloop/project.env' && grep -qF '\"\$HOME/kit/bin/loop\"' '$T/my projects/homeloop/AGENTS.md' && grep -qF '(kit: \`~/kit\`)' '$T/my projects/homeloop/AGENTS.md'"
+HOME="$T" "$L" status "$T/my projects/homeloop" >"$T/st-home" 2>&1 || true
+check "a ~ path in REPO is found" "grep -q '^App: *[/].*/my app (base main)' '$T/st-home'"
+rm -rf "$T/my projects/homeloop"
 "$N" apploop --type code --repo "$T/my app" --roles alternate --check "grep -q fixed app.txt" --setup "touch setup-ran" >/dev/null
 cd "$T/my projects/apploop"
 add_items "A-001 Fix the app" "A-002 Another"
