@@ -43,6 +43,8 @@ code_ensure_worktree() { # item
   branch=$(item_branch "$1")
   repo_git rev-parse --git-dir >/dev/null 2>&1 || { log "REPO is not a git repo: $REPO"; return 1; }
   if [ -e "$wt/.git" ]; then
+    # Made where the app lived at another path (another Mac): relink it.
+    wt_git rev-parse --git-dir >/dev/null 2>&1 || repo_git worktree repair "$wt" >/dev/null 2>&1 || true
     if [ "$(wt_git rev-parse --abbrev-ref HEAD 2>/dev/null)" = "$branch" ]; then return 0; fi
     if wt_dirty; then log "$wt has uncommitted changes; commit or remove them first."; return 1; fi
     repo_git worktree remove --force "$wt" || return 1

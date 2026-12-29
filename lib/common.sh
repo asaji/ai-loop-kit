@@ -17,6 +17,10 @@ kit_load_config() {
 
   : "${PROJECTS_DIR:=$HOME/ai-projects}"
   : "${GIT_DATA_DIR:=}"
+  # Paths may start with ~/ so one settings file works on Macs whose user
+  # names differ (kit.env quotes them, so the shell doesn't expand ~).
+  PROJECTS_DIR=$(expand_home "$PROJECTS_DIR")
+  GIT_DATA_DIR=$(expand_home "$GIT_DATA_DIR")
 
   # Agents. Older kit.env files used AUTHOR_* / REVIEW_* names; they still work.
   : "${CLAUDE_BIN:=claude}"
@@ -60,6 +64,31 @@ kit_load_config() {
   : "${GITHUB_AUTO_CREATE:=1}"
   : "${GITHUB_OWNER:=}"
   : "${EXPORT_DIR:=${DRIVE_EXPORT_DIR:-}}"
+  EXPORT_DIR=$(expand_home "$EXPORT_DIR")
+}
+
+# ~ and ~/x -> $HOME and $HOME/x; anything else unchanged.
+expand_home() { # path
+  case $1 in
+    '~') printf '%s' "$HOME" ;;
+    '~/'*) printf '%s/%s' "$HOME" "${1#\~/}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# The reverse, for paths written into project files: a path inside $HOME is
+# written as ~/..., so the project also works where the home folder differs
+# (another Mac with another user name).
+home_path() { # path
+  local h ph
+  ph=$(cd -P "$HOME" 2>/dev/null && pwd) || ph=$HOME
+  for h in "$HOME" "$ph"; do
+    case $1 in
+      "$h") printf '~'; return ;;
+      "$h"/*) printf '~/%s' "${1#"$h"/}"; return ;;
+    esac
+  done
+  printf '%s' "$1"
 }
 
 # project.env can be touched by the AIs in principle, so it is never
