@@ -4,6 +4,14 @@ This file records dated architectural decisions, bug fixes, and changes for both
 
 > **Instruction for AI Agents:** Whenever you modify this repository, append a new dated section (`## YYYY-MM-DD — [Agent / Model Name] — Summary`) at the top of the log below documenting which agent/model made the changes, what changed, and why.
 
+## 2026-12-30 — Claude Code (Opus 5.5) — Code items may be findings-only
+- **Agent / Tool:** Claude Code
+- **Model:** Claude Opus 5.5
+- `bin/loop`: `loop review` no longer refuses a code item whose branch has no code changes. It logs that it is auditing the change note as a findings-only item and tells the auditor so: check the note's claims against the code, and treat a missing code change the item needed as NOT MET and MUST-FIX.
+- `playbooks/crosscheck-code.md`: says so in the audit step.
+- `tests/mock_agent.py` (`MOCK_NO_CODE`), `tests/smoke.sh`: a findings-only item is built with no code changes and audited.
+- Why: in the drsaji-com project, A-003 is an SEO, speed and accessibility audit that by its brief changes no code, and the review step refused to audit it.
+
 ## 2026-12-28 — Claude Code (Opus 5.5) — Paths that work on two Macs with different user names
 - **Agent / Tool:** Claude Code
 - **Model:** Claude Opus 5.5

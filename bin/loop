@@ -746,7 +746,10 @@ do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
   if is_code; then
     code_ensure_worktree "$item" || return 1
     [ "$(code_checks_result "$item" "$next")" != missing ] || { log "Round $next hasn't been built yet (loop build)."; return 1; }
-    code_has_changes || { log "$(item_branch "$item") has no code changes to audit."; return 1; }
+    # A findings-only item (an audit, an investigation) changes no code: its
+    # change note is what gets audited, and the done-when list says whether
+    # code was expected.
+    code_has_changes || log "$(item_branch "$item") has no code changes: auditing the change note as a findings-only item."
   fi
   role=$(other_role "$(item_builder)")
   agent=$(worker_agent "$role")
@@ -764,6 +767,9 @@ do_review() { # sets LAST_VERDICT LAST_MF LAST_REVIEW
     P_ROUND_NOTE="This is the first review of this report."
   else
     P_ROUND_NOTE="This is review round $next. Your previous review and the author's point-by-point response are included. Do not re-raise points the author accepted and fixed. If you still disagree with a point the author rejected, re-raise it once, with your evidence; otherwise drop it."
+  fi
+  if is_code && ! code_has_changes; then
+    P_ROUND_NOTE="$P_ROUND_NOTE The item's branch changes no code, so the change note is the deliverable: check its claims against the code in worktree/ and the files it cites. If the item or its done-when list needed a code change, that is a NOT MET point and a MUST-FIX finding."
   fi
   # A custom AGY_CMD prints text; the CLIs return the audit as data.
   if [ "$agent" != agy ] || [ -z "$AGY_CMD" ]; then schema="$KIT_HOME/prompts/audit.schema.json"; fi
