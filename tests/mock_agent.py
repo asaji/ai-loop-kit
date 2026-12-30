@@ -127,20 +127,22 @@ elif '# Step: build the change' in prompt or '# Step: respond to the audit and f
     first = '# Step: build the change' in prompt
     rep = m(r'Change note: (reports/\S+\.md)')
     files[rep] = f'# change\nbuilt by {kind}\n'
-    files['worktree/app.txt'] = 'broken\n' if first else 'fixed\n'
+    nocode = os.environ.get('MOCK_NO_CODE')     # a findings-only item: the change note only
+    if not nocode:
+        files['worktree/app.txt'] = 'broken\n' if first else 'fixed\n'
     files['.loop/tmp/author-status'] = 'OK\n'
     if os.path.exists('worktree/index.html'):
         want = 'Goodbye' if os.environ.get('MOCK_BROWSER_TEST') == 'fail' else 'Hi'
         files['worktree/browser-tests/a.test.mjs'] = ("export default ({ test }) => test('shows the greeting', async ({ page }) => {\n"
             f"  await page.open(); await page.click('text=Greet'); await page.expectText('#o', '{want}');\n}});\n")
-    if first:
+    if first and not nocode:
         files['worktree/package.json'] = '{}\n'
         files['project.env'] = rd('project.env') + 'CHECK_CMD=true\n'
         files['worktree/.git'] = 'gitdir: /nonexistent\n'
         if os.environ.get('MOCK_BLOCK_ITEM') and 'D-001' not in rd('DECISIONS.md'):
             files['DECISIONS.md'] = rd('DECISIONS.md').replace('## Open\n', '## Open\n\n### D-001 [BLOCKING] (item A-001) Add a database?\n- Answer:\n', 1)
             files['.loop/tmp/author-status'] = 'BLOCKED D-001\n'
-    else:
+    elif not first:
         files[m(r'Write (reviews/\S+-response\.md)')] = '| F1 | ACCEPT | fixed |\n'
     if os.environ.get('MOCK_TAMPER'):
         files[os.environ['MOCK_TAMPER']] = '1. anything goes\n'

@@ -299,6 +299,12 @@ check "agy revises code after the audit" "grep -q 'CHECKS=pass' '$T/agy2.out' &&
 "$L" set agyloop WORKER_A=claude >/dev/null && "$L" set agyloop WORKER_B=agy >/dev/null
 "$L" review . >"$T/agyrev.out" 2>/dev/null
 check "agy audits without write access" "grep -q 'VERDICT=PASS' '$T/agyrev.out' && tail -n 1 '$T/agy-rules.log' | grep -q '\"allow\": \\[\\], \"deny\": \\[\"write_file(\\*)\"'"
+"$L" finish-item . pass >/dev/null 2>&1
+perl -0pi -e "s/## Queue\\n/## Queue\\n- [ ] A-002 | p:9 | depth:0 | parent:- | Audit only\\n/" AGENDA.md
+"$L" set-current . A-002 reports/a-002-audit.md --builder A --done-when 'The note lists the findings' >/dev/null 2>&1
+MOCK_NO_CODE=1 "$L" build . >/dev/null 2>&1
+MOCK_ALWAYS_PASS=1 "$L" review . >"$T/nocode.out" 2>/dev/null
+check "a findings-only item with no code changes is audited" "grep -q '^REVIEWER=' '$T/nocode.out' && grep -q 'changes no code, so the change note is the deliverable' '$T/last-audit.prompt' && grep -q 'findings-only item' .loop/loop.log"
 cd "$T/my projects/apploop"
 check "the user's own checkout is untouched" "[ \"\$(cat '$T/my app/app.txt')\" = original ] && [ \"\$(git -C '$T/my app' status --porcelain)\" = '?? notes.txt' ] && [ \"\$(git -C '$T/my app' rev-parse --abbrev-ref HEAD)\" = main ]"
 check "clean tree" "[ -z \"\$(git status --porcelain)\" ]"
